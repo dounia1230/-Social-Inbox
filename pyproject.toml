@@ -1,0 +1,42 @@
+[tool.poetry]
+name = "social-inbox"
+version = "0.1.0"
+description = "Unified inbox for emails and social messages, with ML triage, AI drafts and human validation"
+authors = ["Maryam Farhoune"]
+package-mode = false
+
+[tool.poetry.dependencies]
+python = ">=3.12,<3.14"
+# Shared by every FastAPI service (backend/libs/common)
+fastapi = "^0.115"
+uvicorn = { extras = ["standard"], version = ">=0.30" }
+sqlalchemy = "^2.0"
+psycopg = { extras = ["binary"], version = "^3.2" }
+pydantic-settings = "^2.4"
+email-validator = "^2.2"
+prometheus-fastapi-instrumentator = "^7.0"
+# Auth (api-gateway)
+pyjwt = "^2.9"
+bcrypt = "^4.2"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3"
+httpx = ">=0.27"
+ruff = "^0.6"
+
+[tool.pytest.ini_options]
+# Each service is importable by its package name, without installing anything.
+pythonpath = ["backend/libs/common", "backend/services/api-gateway"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008"]  # FastAPI uses Depends() in default arguments on purpose
+
+[build-system]
+requires = ["poetry-core>=1.9"]
+build-backend = "poetry.core.masonry.api"
