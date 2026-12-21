@@ -1,0 +1,8 @@
+{
+  "version": "risk:1|spam:1|category:1",
+  "versions": {
+    "spam": 1,
+    "importance": 1,
+    "category": 1
+  }
+}

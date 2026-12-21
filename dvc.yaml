@@ -1,0 +1,42 @@
+# ML pipeline, replayed with `dvc repro` (scenario 4: same commit -> same model and metrics).
+#   validate -> prepare -> train (MLflow) -> evaluate (promotion thresholds)
+# Promotion is NOT a stage: it is an explicit human decision (python -m ml.promote).
+stages:
+  validate:
+    cmd: python -m ml.schema data/messages.csv > data/validation.txt
+    deps:
+      - data/messages.csv
+      - ml/schema.py
+    outs:
+      - data/validation.txt:
+          cache: false
+
+  prepare:
+    cmd: python -m ml.prepare data/messages.csv data/prepared
+    deps:
+      - data/messages.csv
+      - data/validation.txt
+      - ml/prepare.py
+    outs:
+      - data/prepared
+
+  train:
+    cmd: python -m ml.train data/prepared models/candidate
+    deps:
+      - data/prepared
+      - ml/train.py
+      - ml/models.py
+      - backend/libs/common/common/baselines.py
+    outs:
+      - models/candidate
+
+  evaluate:
+    cmd: python -m ml.evaluate data/prepared models/candidate metrics/metrics.json
+    deps:
+      - data/prepared
+      - models/candidate
+      - ml/evaluate.py
+      - backend/libs/common/common/risk_rules.py
+    metrics:
+      - metrics/metrics.json:
+          cache: false

@@ -34,14 +34,16 @@ def create_db_engine(url: str, schema: str) -> Engine:
     return create_engine(url, pool_pre_ping=True)
 
 
-def init_db(engine: Engine, metadata: MetaData, schema: str) -> None:
-    """Create the service's schema (PostgreSQL only) and its tables.
+def init_db(engine: Engine, metadata: MetaData, schema: str, extensions: tuple[str, ...] = ()) -> None:
+    """Create the service's schema (PostgreSQL only), extensions and tables.
 
     For this school project `create_all` is enough; Alembic migrations can be
     added later without changing the models.
     """
     if engine.dialect.name == "postgresql":
         with engine.begin() as conn:
+            for ext in extensions:  # e.g. pgvector, even on a database created before init.sql
+                conn.execute(text(f"CREATE EXTENSION IF NOT EXISTS {ext}"))
             conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
     metadata.create_all(engine)
 

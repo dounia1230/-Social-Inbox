@@ -1,13 +1,26 @@
 # Social Inbox – local stack.
-#   cp .env.example .env      (then edit the secrets)
-#   docker compose up --build
-# MinIO is added back in phase 3 (DVC/MLflow storage): the official minio/minio
-# image was removed from Docker Hub in 2026, so we will pick a replacement then.
-# Ollama runs on the host (not in compose); services reach it at host.docker.internal:11434.
+#   copy .env.example .env      (then edit the secrets)
+#   docker compose up -d --build                    # application (11 containers)
+#   docker compose --profile mlops up -d --build    # + MLflow, Prometheus, Grafana
+#
+# Only the api-gateway is published (port 8000): the other services are only
+# reachable inside the compose network, behind the gateway.
+# Ollama runs on the host (not in compose): host.docker.internal:11434.
 
 name: social-inbox
 
+x-service: &service
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  restart: unless-stopped
+
 services:
+  # ------------------------------------------------------------------ data
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -28,7 +41,6 @@ services:
     image: redis:7-alpine
     # appendonly: the Celery queue survives a restart (no message lost)
     command: ["redis-server", "--appendonly", "yes"]
-    ports: ["6379:6379"]
     volumes: [redisdata:/data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -36,19 +48,96 @@ services:
       timeout: 3s
       retries: 10
 
+  # ------------------------------------------------------------------ interface
+  web:
+    build: { context: ., dockerfile: web/Dockerfile }
+    ports: ["3000:80"]
+    depends_on: [api-gateway]
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ services
   api-gateway:
-    build:
-      context: .
-      dockerfile: backend/services/api-gateway/Dockerfile
-    env_file: .env
-    environment:
-      # Inside the compose network the database host is "postgres", not localhost
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    <<: *service
+    build: { context: ., dockerfile: backend/services/api-gateway/Dockerfile }
     ports: ["8000:8000"]
-    depends_on:
-      postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
+
+  channel-service:
+    <<: *service
+    build: { context: ., dockerfile: backend/services/channel-service/Dockerfile }
+    image: social-inbox-channel-service
+    volumes: ["./secrets:/srv/service/secrets:ro"]
+
+  channel-poller:  # Telegram long polling + Gmail polling (same image)
+    <<: *service
+    build: { context: ., dockerfile: backend/services/channel-service/Dockerfile }
+    image: social-inbox-channel-service
+    command: ["python", "-m", "channel.poller"]
+    volumes: ["./secrets:/srv/service/secrets:ro"]
+    depends_on: [channel-service]
+    healthcheck: { disable: true }
+
+  workflow-service:
+    <<: *service
+    build: { context: ., dockerfile: backend/services/workflow-service/Dockerfile }
+    image: social-inbox-workflow-service
+
+  worker:  # Celery: runs the message pipeline (same image as workflow-service)
+    <<: *service
+    build: { context: ., dockerfile: backend/services/workflow-service/Dockerfile }
+    image: social-inbox-workflow-service
+    command: ["celery", "-A", "workflow.tasks", "worker", "--loglevel=info", "--concurrency=2"]
+    depends_on: [workflow-service, ml-inference-service, draft-service, channel-service]
+    healthcheck: { disable: true }
+
+  ml-inference-service:
+    <<: *service
+    build: { context: ., dockerfile: backend/services/ml-inference-service/Dockerfile }
+    # drift_status.json written by monitoring/drift.py -> Prometheus gauge
+    volumes: ["./monitoring/reports:/srv/service/reports:ro"]
+
+  draft-service:
+    <<: *service
+    build: { context: ., dockerfile: backend/services/draft-service/Dockerfile }
+    extra_hosts: ["host.docker.internal:host-gateway"]  # Ollama on the host
+
+  dashboard-service:
+    <<: *service
+    build: { context: ., dockerfile: backend/services/dashboard-service/Dockerfile }
+
+  # ------------------------------------------------------------------ MLOps (profile "mlops")
+  mlflow:
+    profiles: [mlops]
+    build: { context: ., dockerfile: monitoring/mlflow.Dockerfile }
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts --serve-artifacts
+      --allowed-hosts "*"
+    ports: ["5000:5000"]
+    volumes: [mlflowdata:/mlflow]
+
+  prometheus:
+    profiles: [mlops]
+    image: prom/prometheus:latest
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=15d"]
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  grafana:
+    profiles: [mlops]
+    image: grafana/grafana:latest
+    ports: ["3001:3000"]  # 3000 is the Next.js frontend
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
 
 volumes:
   pgdata:
   redisdata:
+  mlflowdata:

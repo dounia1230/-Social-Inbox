@@ -1,0 +1,77 @@
+name: cd
+
+# Merge on main: images tagged with the Git commit, pushed to GHCR, then a
+# pre-production deployment with Docker Compose and a health check of each service.
+#
+# Rollback (< 5 min): redeploy the previous commit's images
+#   IMAGE_TAG=<previous sha> docker compose -f compose.yaml -f compose.ghcr.yaml up -d
+# and move the MLflow alias back: python -m ml.promote --rollback
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [api-gateway, channel-service, ml-inference-service, draft-service, workflow-service, dashboard-service]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.service }}
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          IMAGE=${{ env.REGISTRY }}/$OWNER/social-inbox-${{ matrix.service }}
+          docker build -f backend/services/${{ matrix.service }}/Dockerfile \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            -t $IMAGE:${{ github.sha }} -t $IMAGE:latest .
+          docker push $IMAGE:${{ github.sha }}
+          docker push $IMAGE:latest
+
+  deploy-preprod:
+    runs-on: ubuntu-latest
+    needs: publish
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start the stack from the published images
+        run: |
+          cp .env.example .env
+          export OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          export IMAGE_TAG=${{ github.sha }}
+          docker compose -f compose.yaml -f compose.ghcr.yaml up -d --no-build
+          sleep 25
+
+      - name: Health check of each service
+        run: |
+          curl -fsS http://localhost:8000/health
+          for s in channel-service workflow-service ml-inference-service draft-service dashboard-service; do
+            docker compose exec -T $s python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read())"
+          done
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=80

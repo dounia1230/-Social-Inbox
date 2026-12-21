@@ -28,9 +28,7 @@ def test_login_returns_camelcase_token_and_user(client):
 
 
 def test_login_is_case_insensitive_on_email(client):
-    r = client.post(
-        "/api/v1/auth/login", json={"email": " Agent@Test.MA ", "password": "agent-pass"}
-    )
+    r = client.post("/api/v1/auth/login", json={"email": " Agent@Test.MA ", "password": "agent-pass"})
     assert r.status_code == 200
     assert r.json()["user"]["role"] == "agent"
 

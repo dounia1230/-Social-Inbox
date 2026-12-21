@@ -1,0 +1,33 @@
+{
+  "values": {
+    "spam_false_positive_rate": 0.0,
+    "phishing_recall": 1.0,
+    "high_critical_recall": 1.0,
+    "category_macro_f1": 0.9601
+  },
+  "baseline": {
+    "spam_false_positive_rate": 0.027,
+    "phishing_recall": 1.0,
+    "high_critical_recall": 0.9412,
+    "category_macro_f1": 0.6783
+  },
+  "thresholds": {
+    "spam_false_positive_rate": "< 0.01",
+    "phishing_recall": ">= 0.95",
+    "high_critical_recall": ">= 0.99",
+    "category_macro_f1": ">= 0.85"
+  },
+  "passed": {
+    "spam_false_positive_rate": true,
+    "phishing_recall": true,
+    "high_critical_recall": true,
+    "category_macro_f1": true
+  },
+  "beats_baseline": {
+    "spam": true,
+    "importance": true,
+    "category": true
+  },
+  "all_passed": true,
+  "test_rows": 416
+}

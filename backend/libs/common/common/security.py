@@ -14,9 +14,7 @@ def verify_password(password: str, password_hash: str) -> bool:
     return bcrypt.checkpw(password.encode(), password_hash.encode())
 
 
-def create_access_token(
-    user_id: str, role: str, secret: str, algorithm: str, expire_minutes: int
-) -> str:
+def create_access_token(user_id: str, role: str, secret: str, algorithm: str, expire_minutes: int) -> str:
     now = datetime.now(UTC)
     payload = {
         "sub": user_id,
@@ -34,8 +32,6 @@ class InvalidToken(Exception):
 def decode_access_token(token: str, secret: str, algorithm: str) -> dict:
     try:
         # `algorithms` is a whitelist: a token signed with "none" is refused.
-        return jwt.decode(
-            token, secret, algorithms=[algorithm], options={"require": ["exp", "sub"]}
-        )
+        return jwt.decode(token, secret, algorithms=[algorithm], options={"require": ["exp", "sub"]})
     except jwt.PyJWTError as exc:
         raise InvalidToken(str(exc)) from exc

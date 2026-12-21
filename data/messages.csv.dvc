@@ -1,0 +1,5 @@
+outs:
+- md5: 89d393b19a0488a9c66985a47365c242
+  size: 423681
+  hash: md5
+  path: messages.csv

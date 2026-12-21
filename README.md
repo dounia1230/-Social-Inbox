@@ -1,36 +1,138 @@
 # Social Inbox
 
-Unified inbox for emails and social messages: ML triage (spam, importance, category),
-AI-drafted replies, **mandatory human validation before any send**, dashboard and MLOps chain.
+Boîte de réception unique pour les emails et les messages sociaux : tri du spam, importance et
+catégorie par ML, brouillons de réponse par IA (RAG), **validation humaine obligatoire avant tout
+envoi**, tableau de bord et chaîne MLOps (DVC, MLflow, CI/CD, Prometheus, Grafana, Evidently).
 
-See `CLAUDE.md` and `docs/` for scope and API contract.
+## Architecture
 
-## Run locally (phase 1)
+| Service | Rôle | Fonctions |
+|---|---|---|
+| `web` | Interface (http://localhost:3000) : nginx sert `web/` et relaie `/api` vers la gateway | tous les écrans |
+| `api-gateway` | Seul point d'entrée (port 8000) : JWT, rôles, CORS, limitation de débit, routage, SSE `/events` | F-14 |
+| `channel-service` + `channel-poller` | Telegram (long polling), Gmail (polling), faux canal de démo, idempotence, envoi par outbox | F-01, F-02, F-12 |
+| `ml-inference-service` | M1 spam, M2 importance, M3 catégorie ; bundle figé ; clé API ; journal des prédictions | F-06 à F-09 |
+| `draft-service` | Brouillon RAG : pgvector + Ollama (`qwen2.5:3b`, `nomic-embed-text`), sources citées | F-10 |
+| `workflow-service` + `worker` (Celery) | États, règles de validation, risque final, audit, corrections humaines | F-11, F-15 |
+| `dashboard-service` | Statistiques de `GET /stats` | F-13 |
 
-```bash
-cp .env.example .env          # then change the secrets
-docker compose up --build
+PostgreSQL 16 + pgvector (un schéma par service), Redis (file Celery persistante + événements temps réel).
+
+```
+message reçu ─► channel-service ─► Celery ─► ml-inference (M1)
+                                             spam ? ──oui──► archivé, ni brouillon ni réponse
+                                             non ─► M2 + M3 ─► risque final = max(M2, règles dures, conversation)
+                                                 ─► draft-service (RAG) ─► « À valider » ─► SSE vers le frontend
+validation humaine (rôle vérifié côté serveur) ─► outbox ─► envoi sur le canal d'origine
 ```
 
-| Service      | URL                                  |
-|--------------|--------------------------------------|
-| api-gateway  | http://localhost:8000/docs           |
-| health       | http://localhost:8000/health         |
-| metrics      | http://localhost:8000/metrics        |
-| MinIO console| http://localhost:9001                |
+### Règles non négociables (codées et testées)
 
-Demo accounts (from `.env`): `admin@social-inbox.local / admin123`, `agent@social-inbox.local / agent123`.
+| Règle | Où | Test |
+|---|---|---|
+| Aucun envoi sans approbation humaine enregistrée | `workflow/routes.py` `approve_and_send` | `test_rejected_draft_is_never_sent` |
+| Agent : faible → élevé ; admin seul pour critique (403 `forbidden_risk_level`) | `common/roles.py` | `test_agent_cannot_validate_critical_but_admin_can` |
+| Spam : jamais de brouillon ni de réponse | `workflow/pipeline.py` | `test_spam_never_gets_a_draft_or_a_reply` |
+| Risque = max(M2, règles dures, conversation), ne baisse jamais, monte en cas de doute | `common/risk_rules.py` | `test_risk_never_lowers_within_a_conversation` |
+| Texte qui tente de manipuler le niveau : ignoré (et le niveau monte) | `common/risk_rules.py` | `test_text_trying_to_lower_the_risk_is_ignored` |
+| Chaque prédiction journalisée (version, date, hash, sortie) | `inference/main.py` | `test_inference_requires_api_key_and_logs_predictions` |
+| Production uniquement via `ml/promote.py` (alias `champion`) | `ml/promote.py` | refus si un seuil n'est pas atteint |
 
-```bash
-curl -X POST localhost:8000/api/v1/auth/login -H "Content-Type: application/json" \
-  -d '{"email":"admin@social-inbox.local","password":"admin123"}'
-curl localhost:8000/api/v1/auth/me -H "Authorization: Bearer <accessToken>"
+## Lancer le projet
+
+Prérequis : Docker Desktop. Facultatif : Ollama (sinon les brouillons utilisent un modèle de réponse).
+
+```powershell
+copy .env.example .env                         # puis changer les secrets
+docker compose up -d --build                   # application
+docker compose --profile mlops up -d --build   # + MLflow (5000), Prometheus (9090), Grafana (3001)
 ```
+
+| URL | Quoi |
+|---|---|
+| **http://localhost:3000** | **Interface** (bouton « Simuler un message client » en admin) |
+| http://localhost:8000/docs | API (Swagger) |
+| http://localhost:5000 | MLflow : runs et registre des modèles |
+| http://localhost:9090/alerts | Prometheus : alertes |
+| http://localhost:3001 | Grafana (identifiants `GRAFANA_ADMIN_*` du `.env`) |
+
+Comptes de démo : `admin@social-inbox.local / admin123`, `agent@social-inbox.local / agent123`.
+
+### Ollama (brouillons IA)
+
+```powershell
+ollama pull qwen2.5:3b
+ollama pull nomic-embed-text
+```
+
+### Canaux réels (facultatif)
+
+| Canal | Étapes |
+|---|---|
+| Telegram | Créer un bot avec @BotFather, mettre le token dans `TELEGRAM_BOT_TOKEN` du `.env`, puis `docker compose up -d` |
+| Gmail | Google Cloud : activer l'API Gmail, créer un client OAuth « Desktop », l'enregistrer dans `secrets/gmail_credentials.json`, puis lancer `poetry run python backend/services/channel-service/channel/gmail_auth.py` |
+
+Sans compte externe, le **faux canal** fait tout : `POST /api/v1/dev/fake-message` (admin).
+
+## Chaîne ML (sur ton PC)
+
+```powershell
+poetry install --with ml,dev --no-root
+$env:MLFLOW_TRACKING_URI="http://localhost:5000"     # MLflow du profil mlops
+
+poetry run python -m ml.data          # (re)génère data/messages.csv, identique à chaque fois
+poetry run dvc repro                  # validate (Pandera) → prepare → train (MLflow) → evaluate
+poetry run dvc metrics show           # seuils de promotion
+poetry run python -m ml.promote       # décision humaine → alias champion → bundle figé
+docker compose up -d --build ml-inference-service
+poetry run python -m ml.promote --rollback   # retour à la version précédente
+```
+
+| Modèle | Méthode | Référence | Seuil de promotion | Test |
+|---|---|---|---|---|
+| M1 spam/phishing | TF-IDF + régression logistique (comparée à Naive Bayes) | mots-clés | faux positifs < 1 %, rappel phishing ≥ 95 % | 0,0 % / 100 % |
+| M2 importance | TF-IDF + régression logistique + règles dures | règles seules (94 %) | rappel élevé+critique ≥ 99 % | 100 % |
+| M3 catégorie | TF-IDF + régression logistique (6 classes) | mots-clés (0,68) | macro-F1 ≥ 0,85 | 0,96 |
+
+Les données sont des messages de démonstration annotés (FR/EN), générés par `ml/data.py` avec du bruit
+d'annotation réaliste. On peut ajouter des corpus publics (SpamAssassin, Enron-Spam) au même CSV : le
+contrat Pandera vérifie chaque ligne. Découpage par conversation et par date (les plus récentes en test).
+
+DVC : le remote par défaut est un dossier local (`../social-inbox-dvc-storage`). Pour partager les
+données avec l'équipe : `dvc remote add -d gdrive gdrive://<id-du-dossier>` puis `dvc push`.
+
+## Surveillance
+
+```powershell
+poetry run python monitoring/drift.py --simulate    # dérive simulée (fraude crypto en anglais)
+poetry run python monitoring/drift.py               # vraie semaine, via l'API
+```
+
+Le rapport `monitoring/reports/drift_report.html` s'ouvre dans un navigateur ; `drift_status.json` est
+lu par `ml-inference-service` → Prometheus → alerte `DataDriftDetected` et tuile rouge dans Grafana.
+Alertes : service arrêté, latence p95 > 300 ms, erreurs > 2 %, dérive, corrections humaines > 15 % sur 7 jours.
 
 ## Tests
 
-```bash
-poetry install --with dev --no-root
-poetry run pytest -q
+```powershell
+poetry run pytest -q        # 66 tests, couverture du code métier : 88 %
 poetry run ruff check .
 ```
+
+## Recette (6 scénarios du cahier des charges)
+
+| # | Scénario | Comment le montrer |
+|---|---|---|
+| 1 | Message Telegram visible en < 3 s avec spam, importance, catégorie | Écrire au bot (ou « Simuler un message client ») : il apparaît dans la boîte de réception en temps réel |
+| 2 | Un spam n'a ni brouillon ni réponse | Simuler « Phishing » : il va dans l'écran Spam, sans brouillon |
+| 3 | Brouillon refusé jamais envoyé ; validé → canal d'origine | « Rejeter » sur un message, « Approuver et envoyer » sur un autre |
+| 4 | `dvc pull` + `dvc repro` → même modèle et mêmes métriques | `dvc repro` puis `dvc metrics show` |
+| 5 | Retour au modèle précédent en < 5 min, version visible | `ml.promote --rollback`, rebuild, `GET /ops/predictions` |
+| 6 | Dérive simulée → rapport Evidently + alerte Grafana | `drift.py --simulate`, puis Grafana |
+
+## Hors périmètre du 30 décembre
+
+WhatsApp, Facebook, Instagram, LinkedIn (affichés « Action requise »), Outlook, pièces jointes
+(attachment-service : MinIO + ClamAV), écrans Catégories / Reclassement / Candidats (données fictives).
+L'interface `web/` couvre les écrans branchés au backend. Pour le frontend Next.js de l'équipe,
+le client API typé est prêt dans `frontend/lib/api.ts`.

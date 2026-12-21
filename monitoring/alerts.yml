@@ -1,0 +1,41 @@
+# Alerts of the cahier des charges (section 11). They show up in Grafana
+# (Alerting > Alert rules, data source "Prometheus") and on the dashboard.
+# An alert asks for a human decision; nothing is retrained automatically.
+groups:
+  - name: operational
+    rules:
+      - alert: ServiceDown
+        expr: up{job="social-inbox"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Service arrêté : {{ $labels.service }}" }
+
+      - alert: HighLatencyP95
+        expr: >
+          histogram_quantile(0.95, sum by (le, service) (rate(http_request_duration_seconds_bucket{handler!="/metrics"}[5m]))) > 0.3
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Latence p95 > 300 ms sur {{ $labels.service }}" }
+
+      - alert: HighErrorRate
+        expr: >
+          sum by (service) (rate(http_requests_total{status="5xx"}[5m]))
+          / sum by (service) (rate(http_requests_total[5m])) > 0.02
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Plus de 2 % d'erreurs sur {{ $labels.service }}" }
+
+  - name: ml-quality
+    rules:
+      - alert: DataDriftDetected
+        expr: max(social_inbox_drift_detected) == 1
+        labels: { severity: warning }
+        annotations: { summary: "Dérive détectée par Evidently : décider d'un réentraînement" }
+
+      - alert: TooManyHumanCorrections
+        expr: >
+          sum(increase(social_inbox_human_corrections_total[7d]))
+          / clamp_min(sum(increase(social_inbox_messages_processed_total[7d])), 1) > 0.15
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Corrections humaines > 15 % sur 7 jours" }

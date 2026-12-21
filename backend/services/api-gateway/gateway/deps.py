@@ -43,9 +43,7 @@ def get_current_user(
     if creds is None:
         raise NOT_AUTHENTICATED
     try:
-        payload = decode_access_token(
-            creds.credentials, settings.jwt_secret, settings.jwt_algorithm
-        )
+        payload = decode_access_token(creds.credentials, settings.jwt_secret, settings.jwt_algorithm)
     except InvalidToken:
         raise NOT_AUTHENTICATED from None
 

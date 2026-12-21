@@ -1,5 +1,7 @@
 name: ci
 
+# Every pull request (and every push on main): lint, tests, data contract,
+# model smoke test, build of every image.
 on:
   pull_request:
   push:
@@ -8,6 +10,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      MLFLOW_DISABLE_AGENT_HINT: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -18,18 +22,44 @@ jobs:
       - name: Install Poetry and dependencies
         run: |
           pip install "poetry>=2,<3"
-          poetry install --with dev --no-root
+          poetry install --with ml,dev --no-root
 
       - name: Lint (ruff)
         run: poetry run ruff check .
 
-      - name: Tests (pytest)
-        run: poetry run pytest -q
+      - name: Data contract (Pandera) on a generated sample
+        run: |
+          poetry run python -m ml.data --rows 500 --out /tmp/sample.csv
+          poetry run python -m ml.schema /tmp/sample.csv
+
+      - name: Model smoke test (load the promoted bundle and predict)
+        run: |
+          poetry run python - <<'EOF'
+          import joblib
+          b = joblib.load("backend/services/ml-inference-service/models/bundle.joblib")
+          text = "Mon avocat vous enverra une mise en demeure"
+          print(b["version"], {k: m.predict([text])[0] for k, m in b["models"].items()})
+          assert set(b["models"]) == {"spam", "importance", "category"}
+          EOF
+
+      - name: Interface (JavaScript syntax)
+        run: node --check web/app.js
+
+      - name: Tests (pytest, with coverage of the business code)
+        run: >
+          poetry run pytest -q
+          --cov=backend/libs/common/common
+          --cov=backend/services/workflow-service/workflow
+          --cov=backend/services/dashboard-service/dashboard
+          --cov-fail-under=80
 
   build:
     runs-on: ubuntu-latest
     needs: test
+    strategy:
+      matrix:
+        service: [api-gateway, channel-service, ml-inference-service, draft-service, workflow-service, dashboard-service]
     steps:
       - uses: actions/checkout@v4
-      - name: Build api-gateway image
-        run: docker build -f backend/services/api-gateway/Dockerfile -t social-inbox/api-gateway:ci .
+      - name: Build ${{ matrix.service }}
+        run: docker build -f backend/services/${{ matrix.service }}/Dockerfile -t social-inbox/${{ matrix.service }}:ci .

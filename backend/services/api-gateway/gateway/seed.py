@@ -31,7 +31,5 @@ def seed_users(db: Session, settings: Settings) -> None:
     for email, name, role, password in accounts:
         email = email.lower().strip()
         if db.scalar(select(User).where(User.email == email)) is None:
-            db.add(
-                User(email=email, name=name, role=role.value, password_hash=hash_password(password))
-            )
+            db.add(User(email=email, name=name, role=role.value, password_hash=hash_password(password)))
     db.commit()

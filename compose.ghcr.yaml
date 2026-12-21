@@ -1,0 +1,21 @@
+# Override: run the images published by cd.yml instead of building locally.
+#   OWNER=<github user> IMAGE_TAG=<commit sha> \
+#   docker compose -f compose.yaml -f compose.ghcr.yaml up -d --no-build
+# Rolling back = running this again with the previous commit's IMAGE_TAG.
+services:
+  api-gateway:
+    image: ghcr.io/${OWNER}/social-inbox-api-gateway:${IMAGE_TAG:-latest}
+  channel-service:
+    image: ghcr.io/${OWNER}/social-inbox-channel-service:${IMAGE_TAG:-latest}
+  channel-poller:
+    image: ghcr.io/${OWNER}/social-inbox-channel-service:${IMAGE_TAG:-latest}
+  workflow-service:
+    image: ghcr.io/${OWNER}/social-inbox-workflow-service:${IMAGE_TAG:-latest}
+  worker:
+    image: ghcr.io/${OWNER}/social-inbox-workflow-service:${IMAGE_TAG:-latest}
+  ml-inference-service:
+    image: ghcr.io/${OWNER}/social-inbox-ml-inference-service:${IMAGE_TAG:-latest}
+  draft-service:
+    image: ghcr.io/${OWNER}/social-inbox-draft-service:${IMAGE_TAG:-latest}
+  dashboard-service:
+    image: ghcr.io/${OWNER}/social-inbox-dashboard-service:${IMAGE_TAG:-latest}

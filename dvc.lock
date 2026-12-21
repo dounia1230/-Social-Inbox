@@ -1,0 +1,92 @@
+schema: '2.0'
+stages:
+  validate:
+    cmd: python -m ml.schema data/messages.csv > data/validation.txt
+    deps:
+    - path: data/messages.csv
+      hash: md5
+      md5: 89d393b19a0488a9c66985a47365c242
+      size: 423681
+    - path: ml/schema.py
+      hash: md5
+      md5: 99a570e79cdf62fd505e3e1054cf62d2
+      size: 1457
+    outs:
+    - path: data/validation.txt
+      hash: md5
+      md5: 2906409e2a6674a26a356ee1454abb83
+      size: 35
+  prepare:
+    cmd: python -m ml.prepare data/messages.csv data/prepared
+    deps:
+    - path: data/messages.csv
+      hash: md5
+      md5: 89d393b19a0488a9c66985a47365c242
+      size: 423681
+    - path: data/validation.txt
+      hash: md5
+      md5: 2906409e2a6674a26a356ee1454abb83
+      size: 35
+    - path: ml/prepare.py
+      hash: md5
+      md5: 9be5a3706166eb8dced3a38e954500b7
+      size: 1785
+    outs:
+    - path: data/prepared
+      hash: md5
+      md5: a9caa5e0a0d1ea14266b0da679f9c50a.dir
+      size: 419862
+      nfiles: 3
+  train:
+    cmd: python -m ml.train data/prepared models/candidate
+    deps:
+    - path: backend/libs/common/common/baselines.py
+      hash: md5
+      md5: 2cc052040250e85bd90ad4408328f3b8
+      size: 2846
+    - path: data/prepared
+      hash: md5
+      md5: a9caa5e0a0d1ea14266b0da679f9c50a.dir
+      size: 419862
+      nfiles: 3
+    - path: ml/models.py
+      hash: md5
+      md5: f18f930c76f92c92ee1aba94409552bb
+      size: 1499
+    - path: ml/train.py
+      hash: md5
+      md5: d6836745b2b89b4c2648ca695209da3f
+      size: 3840
+    outs:
+    - path: models/candidate
+      hash: md5
+      md5: c162d9b0d74abf67c42265f927d9da3e.dir
+      size: 1151720
+      nfiles: 4
+  evaluate:
+    cmd: python -m ml.evaluate data/prepared models/candidate 
+      metrics/metrics.json
+    deps:
+    - path: backend/libs/common/common/risk_rules.py
+      hash: md5
+      md5: e3eec8fbe40e314463b9c6cf39c79063
+      size: 5811
+    - path: data/prepared
+      hash: md5
+      md5: a9caa5e0a0d1ea14266b0da679f9c50a.dir
+      size: 419862
+      nfiles: 3
+    - path: ml/evaluate.py
+      hash: md5
+      md5: d95eb4aa162e7bed0bb2de9e21cad4bd
+      size: 5111
+    - path: models/candidate
+      hash: md5
+      md5: c162d9b0d74abf67c42265f927d9da3e.dir
+      size: 1151720
+      nfiles: 4
+    outs:
+    - path: metrics/metrics.json
+      hash: md5
+      md5: b3844a9db8985b5dcc8997fbbf679e07
+      size: 762
