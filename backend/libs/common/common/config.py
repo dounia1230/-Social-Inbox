@@ -64,6 +64,23 @@ class Settings(BaseSettings):
     ollama_embed_model: str = "nomic-embed-text"
     kb_dir: str = "kb"
 
+    # --- Keycloak (OAuth2 / OpenID Connect) ---
+    # When enabled, the gateway also accepts access tokens issued by Keycloak
+    # (RS256, checked with the realm's public keys). The local login stays available.
+    keycloak_enabled: bool = False
+    keycloak_public_url: str = "http://localhost:8080"  # as seen by the browser (token "iss")
+    keycloak_internal_url: str = "http://keycloak:8080"  # as seen by the gateway (JWKS download)
+    keycloak_realm: str = "social-inbox"
+    keycloak_client_id: str = "social-inbox-web"
+
+    @property
+    def keycloak_issuer(self) -> str:
+        return f"{self.keycloak_public_url.rstrip('/')}/realms/{self.keycloak_realm}"
+
+    @property
+    def keycloak_jwks_url(self) -> str:
+        return f"{self.keycloak_internal_url.rstrip('/')}/realms/{self.keycloak_realm}/protocol/openid-connect/certs"
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

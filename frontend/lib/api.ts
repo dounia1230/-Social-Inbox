@@ -1,13 +1,11 @@
-// Social Inbox – single API client for the Next.js frontend (Contrat d'API, correction n°4).
-// Copy this file to frontend/lib/api.ts, then replace the mock data screen by screen,
-// in the order of section 02: Inbox, Spam, Statistics, Channels & team, Risk.
-//
-// .env.local of the frontend:  NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+// Social Inbox – single API client (Contrat d'API, correction n°4).
+// Every screen goes through this file: one place for the base URL, the token,
+// the 401 redirect and the error messages.
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/api/v1";
 const TOKEN_KEY = "social_inbox_token";
 
-// ---------------------------------------------------------------- types (subset of the contract)
+// ---------------------------------------------------------------- types (contract)
 export type Channel = "email" | "whatsapp" | "telegram" | "facebook";
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 export type Status =
@@ -17,6 +15,7 @@ export type SpamVerdict = "clean" | "suspect" | "spam" | "phishing" | "newslette
 
 export interface User { id: string; name: string; email: string; role: Role }
 export interface Page<T> { items: T[]; total: number }
+export interface Counters { inbox: number; toValidate: number; spam: number; channelsOnline: number }
 
 export interface MessageItem {
   id: string;
@@ -31,16 +30,20 @@ export interface MessageItem {
   confidence: number;
 }
 
-export interface Draft { id: string; version: number; text: string; sources: string[]; commitments: string[] }
+export interface Draft {
+  id: string; version: number; text: string; sources: string[]; commitments: string[]; status?: string;
+}
 
 export interface MessageDetail {
   id: string;
   channel: Channel;
   contact: { name: string; handle: string; orderRef: string | null };
+  subject: string;
   text: string;
   receivedAt: string;
   language: string;
   status: Status;
+  assignedTo: string | null;
   attachments: unknown[];
   analysis: {
     state: "pending" | "done";
@@ -54,15 +57,54 @@ export interface MessageDetail {
   permissions: { canApprove: boolean };
 }
 
-// Display labels (section 01)
-export const RISK_LABEL: Record<RiskLevel, string> = { low: "Faible", medium: "Moyen", high: "Élevé", critical: "Critique" };
-export const STATUS_LABEL: Record<Status, string> = {
-  analyzing: "Analyse en cours", draft_ready: "Brouillon prêt", to_validate: "À valider", approved: "Approuvé",
-  sent: "Envoyé", rejected: "Rejeté", spam: "Spam", failed: "Échec d'envoi",
-};
-export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", agent: "Agent" };
+export interface ConversationEntry {
+  id: string; direction: "in" | "out"; text: string; at: string | null; status: string;
+  riskLevel?: RiskLevel; current?: boolean;
+}
 
-// ---------------------------------------------------------------- token + fetch
+export interface SpamSummary {
+  blockedToday: number; filteredBeforeAiRate: number; suspectsToReview: number;
+  falsePositiveRate30d: number; quarantined: number;
+  tabCounts: Record<SpamTab, number>;
+}
+export type SpamTab = "suspect" | "spam" | "quarantine" | "newsletter";
+export interface SpamItem {
+  id: string; sender: string; senderLabel: string; channel: Channel; verdict: SpamVerdict;
+  score: number; reason: string; preview: string;
+}
+export interface SpamSettings {
+  deleteAfter30Days: boolean; neverReplyNoreply: boolean; blockExecutables: boolean; alertOnBurst: boolean;
+}
+
+export interface Stats {
+  firstResponseMinutes: { current: number | null; previous: number | null };
+  drafts: { acceptedRate: number; modifiedRate: number; rejectedRate: number };
+  processed: { total: number; spamToday: number };
+  slaRespected: { overall: number | null; critical: number | null };
+  byChannel: { channel: Channel; rate: number }[];
+  byDay: { date: string; count: number }[];
+  byRisk: Record<RiskLevel, number>;
+  classificationQuality: { category: string; precision: number; corrections: number; advice: string | null }[];
+  responseTimeByRisk: { level: RiskLevel; avgMinutes: number | null; inTargetRate: number | null }[];
+  suggestion: string | null;
+}
+
+export interface RiskPolicy {
+  level: RiskLevel; examples: string; validator: Role; autoSend: boolean; targetMinutes: number; alerts: string[];
+}
+export interface RiskRule { id: string; condition: string; forcedLevel: RiskLevel; active: boolean }
+export interface RiskStats {
+  distribution: Record<RiskLevel, number>;
+  quality: { missedRiskRate: number; humanCorrectedRate: number; lowCheckedPerWeek: number };
+}
+export interface ChannelInfo {
+  id: string; type: Channel; provider: string;
+  status: "connected" | "action_required" | "disconnected";
+  account: string; lastMessageAt: string | null; details: string[];
+}
+export interface Member { id: string; name: string; email: string; role: Role; canValidate: string }
+
+// ---------------------------------------------------------------- token
 export const getToken = () => (typeof window === "undefined" ? null : localStorage.getItem(TOKEN_KEY));
 export const setToken = (t: string) => localStorage.setItem(TOKEN_KEY, t);
 export const clearToken = () => localStorage.removeItem(TOKEN_KEY);
@@ -73,8 +115,25 @@ export class ApiError extends Error {
   }
 }
 
+export const ERRORS: Record<string, string> = {
+  forbidden_risk_level: "Niveau de risque trop élevé pour votre rôle : seul un administrateur peut valider.",
+  invalid_state: "Action impossible dans l'état actuel du message.",
+  not_found: "Élément introuvable.",
+  forbidden: "Action réservée aux administrateurs.",
+  invalid_credentials: "Email ou mot de passe incorrect.",
+  too_many_requests: "Trop de tentatives, réessayez dans une minute.",
+  service_unavailable: "Un service ne répond pas, réessayez dans un instant.",
+};
+
+export function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) return ERRORS[err.detail] ?? `Erreur : ${err.detail}`;
+  return "Erreur réseau : le serveur est-il lancé ?";
+}
+
+// ---------------------------------------------------------------- fetch
 async function request<T>(path: string, init: RequestInit = {}, query?: Record<string, unknown>): Promise<T> {
-  const url = new URL(API_URL + path);
+  const base = API_URL.startsWith("http") ? API_URL : window.location.origin + API_URL;
+  const url = new URL(base + path);
   Object.entries(query ?? {}).forEach(([k, v]) => {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
   });
@@ -89,13 +148,11 @@ async function request<T>(path: string, init: RequestInit = {}, query?: Record<s
   });
   if (res.status === 401 && path !== "/auth/login") {
     clearToken();
-    if (typeof window !== "undefined") window.location.href = "/login"; // correction n°5
+    window.location.href = "/login/"; // correction n°5: expired session -> login
   }
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new ApiError(res.status, typeof body.detail === "string" ? body.detail : "error");
-  }
-  return res.json() as Promise<T>;
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, typeof body.detail === "string" ? body.detail : "error");
+  return body as T;
 }
 
 const get = <T>(path: string, query?: Record<string, unknown>) => request<T>(path, {}, query);
@@ -104,82 +161,64 @@ const send = <T>(method: string, path: string, body?: unknown) =>
 
 // ---------------------------------------------------------------- routes
 export const api = {
-  // Login + menu
-  async login(email: string, password: string) {
-    const r = await send<{ accessToken: string; user: User }>("POST", "/auth/login", { email, password });
-    setToken(r.accessToken);
-    return r.user;
-  },
+  login: (email: string, password: string) =>
+    send<{ accessToken: string; user: User }>("POST", "/auth/login", { email, password }),
   me: () => get<User>("/auth/me"),
-  counters: () => get<{ inbox: number; toValidate: number; spam: number; channelsOnline: number }>("/counters"),
+  authConfig: () => get<{ keycloak: { url: string; realm: string; clientId: string } | null }>("/auth/config"),
+  counters: () => get<Counters>("/counters"),
 
   // Inbox + validation
-  messages: (q: { filter?: "to_validate" | "high_risk" | "critical"; category?: string; q?: string; page?: number; pageSize?: number } = {}) =>
+  messages: (q: { filter?: string; category?: string; q?: string; page?: number; pageSize?: number } = {}) =>
     get<Page<MessageItem>>("/messages", q),
   message: (id: string) => get<MessageDetail>(`/messages/${id}`),
+  conversation: (id: string) => get<ConversationEntry[]>(`/messages/${id}/conversation`),
   editDraft: (draftId: string, text: string) => send<Draft>("PUT", `/drafts/${draftId}`, { text }),
   regenerate: (messageId: string, instruction = "") =>
     send<Draft>("POST", `/messages/${messageId}/draft/regenerate`, { instruction }),
-  /** Throws ApiError(403, "forbidden_risk_level") if the role is not enough: show a message. */
   approve: (draftId: string) => send<{ status: Status; sentAt: string | null }>("POST", `/drafts/${draftId}/approve`),
   reject: (draftId: string, reason = "") => send<{ status: Status }>("POST", `/drafts/${draftId}/reject`, { reason }),
-  reply: (messageId: string, text: string) => send<{ status: Status; sentAt: string | null }>("POST", `/messages/${messageId}/reply`, { text }),
-  assign: (messageId: string, userId: string) => send("POST", `/messages/${messageId}/assign`, { userId }),
+  reply: (messageId: string, text: string) =>
+    send<{ status: Status; sentAt: string | null }>("POST", `/messages/${messageId}/reply`, { text }),
   escalate: (messageId: string) => send("POST", `/messages/${messageId}/escalate`),
   categories: () => get<{ id: string; label: string; count: number }[]>("/categories"),
+  toReclassify: (maxConfidence = 0.8) => get<Page<MessageItem>>("/reclassify", { maxConfidence }),
+  changeCategory: (messageId: string, category: string) =>
+    send<MessageItem>("POST", `/messages/${messageId}/category`, { category }),
+  fakeMessage: (m: { channel: string; contactName: string; handle: string; text: string }) =>
+    send<{ id: string }>("POST", "/dev/fake-message", m),
 
-  // Risk & policies
-  riskPolicies: () => get<unknown[]>("/risk/policies"),
-  riskRules: () => get<{ id: string; condition: string; forcedLevel: RiskLevel; active: boolean }[]>("/risk/rules"),
-  addRiskRule: (rule: { kind: "keywords" | "amount_gt"; value: string; forcedLevel: RiskLevel }) => send("POST", "/risk/rules", rule),
-  toggleRiskRule: (id: string, active: boolean) => send("PATCH", `/risk/rules/${id}`, { active }),
-  riskStats: (days = 7) => get<{ distribution: Record<RiskLevel, number>; quality: Record<string, number> }>("/risk/stats", { days }),
+  // Risk
+  riskPolicies: () => get<RiskPolicy[]>("/risk/policies"),
+  riskRules: () => get<RiskRule[]>("/risk/rules"),
+  addRiskRule: (rule: { kind: "keywords" | "amount_gt"; value: string; forcedLevel: RiskLevel }) =>
+    send<RiskRule>("POST", "/risk/rules", rule),
+  toggleRiskRule: (id: string, active: boolean) => send<RiskRule>("PATCH", `/risk/rules/${id}`, { active }),
+  riskStats: (days = 7) => get<RiskStats>("/risk/stats", { days }),
 
   // Spam
-  spamSummary: () => get<Record<string, unknown>>("/spam/summary"),
-  spamMessages: (tab: "suspect" | "spam" | "quarantine" | "newsletter", page = 1) =>
-    get<Page<{ id: string; sender: string; senderLabel: string; channel: Channel; verdict: SpamVerdict; score: number; reason: string }>>(
-      "/spam/messages", { tab, page }),
+  spamSummary: () => get<SpamSummary>("/spam/summary"),
+  spamMessages: (tab: SpamTab) => get<Page<SpamItem>>("/spam/messages", { tab }),
   notSpam: (id: string) => send("POST", `/spam/messages/${id}/not-spam`),
-  block: (id: string) => send("POST", `/spam/messages/${id}/block`),
+  block: (id: string) => send<{ value: string }>("POST", `/spam/messages/${id}/block`),
   blocklist: () => get<{ id: number; value: string; type: string }[]>("/blocklist"),
-  addBlock: (value: string, type: "domain" | "sender" = "domain") => send("POST", "/blocklist", { value, type }),
+  addBlock: (value: string) =>
+    send("POST", "/blocklist", { value, type: value.startsWith("@") ? "sender" : "domain" }),
   removeBlock: (id: number) => send("DELETE", `/blocklist/${id}`),
   allowlistCount: () => get<{ count: number }>("/allowlist/count"),
-  spamSettings: () => get<Record<string, boolean>>("/spam/settings"),
-  saveSpamSettings: (s: Record<string, boolean>) => send("PUT", "/spam/settings", s),
+  spamSettings: () => get<SpamSettings>("/spam/settings"),
+  saveSpamSettings: (s: SpamSettings) => send<SpamSettings>("PUT", "/spam/settings", s),
 
   // Statistics, channels, team
-  stats: (days = 7) => get<Record<string, unknown>>("/stats", { days }),
-  channels: () => get<{ id: string; type: Channel; provider: string; status: "connected" | "action_required" | "disconnected"; account: string; lastMessageAt: string | null; details: string[] }[]>("/channels"),
+  stats: (days = 7) => get<Stats>("/stats", { days }),
+  channels: () => get<ChannelInfo[]>("/channels"),
   testChannel: (id: string) => send<{ ok: boolean; latencyMs: number }>("POST", `/channels/${id}/test`),
-  team: () => get<{ id: string; name: string; role: Role; canValidate: string }[]>("/team"),
-  invite: (m: { name: string; email: string; role: Role }) => send("POST", "/team/invite", m),
-  validationRules: () => get<unknown[]>("/validation-rules"),
+  team: () => get<Member[]>("/team"),
+  invite: (m: { name: string; email: string; role: Role }) =>
+    send<Member & { temporaryPassword: string }>("POST", "/team/invite", m),
 };
 
-// ---------------------------------------------------------------- real time (section 05)
-type Handlers = {
-  onNew?: (e: { id: string; channel: Channel; contactName: string }) => void;
-  onAnalyzed?: (e: { id: string; riskLevel: RiskLevel; status: Status }) => void;
-  onSent?: (e: { id: string }) => void;
+/** Server-Sent Events URL (EventSource can't send headers: the token goes in the URL). */
+export const eventsUrl = (token: string) => {
+  const base = API_URL.startsWith("http") ? API_URL : window.location.origin + API_URL;
+  return `${base}/events?token=${encodeURIComponent(token)}`;
 };
-
-/** Server-Sent Events; the token goes in the URL because EventSource can't send headers.
- *  Returns a function that closes the stream. Falls back to polling every 5 s on error. */
-export function subscribeEvents(h: Handlers, onPoll?: () => void): () => void {
-  const token = getToken();
-  if (!token) return () => {};
-  const es = new EventSource(`${API_URL}/events?token=${encodeURIComponent(token)}`);
-  let poll: ReturnType<typeof setInterval> | null = null;
-  es.addEventListener("message.new", (e) => h.onNew?.(JSON.parse((e as MessageEvent).data)));
-  es.addEventListener("message.analyzed", (e) => h.onAnalyzed?.(JSON.parse((e as MessageEvent).data)));
-  es.addEventListener("message.sent", (e) => h.onSent?.(JSON.parse((e as MessageEvent).data)));
-  es.onerror = () => {
-    if (!poll && onPoll) poll = setInterval(onPoll, 5000);
-  };
-  return () => {
-    es.close();
-    if (poll) clearInterval(poll);
-  };
-}

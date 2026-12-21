@@ -340,6 +340,78 @@ def categories(db: Session = Depends(get_db)) -> list[dict]:
     return [{"id": cid, "label": label, "count": counts.get(cid, 0)} for cid, label in CATEGORIES.items()]
 
 
+@router.get("/messages/{message_id}/conversation")
+def conversation(message_id: str, db: Session = Depends(get_db)) -> list[dict]:
+    """Every message of the same conversation, with the replies that were sent."""
+    s = get_state(db, message_id)
+    rows = db.scalars(
+        select(MessageState).where(MessageState.conversation_id == s.conversation_id).order_by(MessageState.received_at)
+    ).all()
+    out = []
+    for r in rows:
+        out.append(
+            {
+                "id": r.message_id,
+                "direction": "in",
+                "text": r.text,
+                "at": iso(r.received_at),
+                "status": r.status,
+                "riskLevel": r.risk_level,
+                "current": r.message_id == message_id,
+            }
+        )
+        sent = db.scalar(select(Draft).where(Draft.message_id == r.message_id, Draft.status == "sent"))
+        if sent:
+            out.append(
+                {
+                    "id": sent.id,
+                    "direction": "out",
+                    "text": sent.text,
+                    "at": iso(r.sent_at or sent.decided_at),
+                    "status": "sent",
+                }
+            )
+    return out
+
+
+class CategoryChange(CamelModel):
+    category: str
+
+
+@router.get("/reclassify")
+def to_reclassify(maxConfidence: float = 0.8, db: Session = Depends(get_db)) -> dict:
+    """Messages whose category the model is unsure of (M3 confidence below the threshold)."""
+    rows = db.scalars(
+        select(MessageState)
+        .where(
+            MessageState.status != Status.SPAM,
+            MessageState.analysis_state == "done",
+            MessageState.category_confidence < maxConfidence,
+        )
+        .order_by(MessageState.category_confidence)
+    ).all()
+    return {"items": [list_item(r) for r in rows], "total": len(rows)}
+
+
+@router.post("/messages/{message_id}/category")
+def change_category(
+    message_id: str, body: CategoryChange, user: User = Depends(current_user), db: Session = Depends(get_db)
+) -> dict:
+    """Human correction of M3: stored as a label for Evidently and the next training."""
+    if body.category not in CATEGORIES:
+        raise HTTPException(422, "unknown category")
+    s = get_state(db, message_id)
+    if body.category != s.category:
+        db.add(
+            Label(message_id=message_id, field="category", old_value=s.category, new_value=body.category, by=user.id)
+        )
+        audit(db, user.id, "category_changed", message_id, old=s.category, new=body.category)
+        s.category = body.category
+    s.category_confidence = 1.0  # confirmed by a human
+    db.commit()
+    return list_item(s)
+
+
 @router.get("/audit")
 def audit_log(messageId: str = "", limit: int = 50, db: Session = Depends(get_db)) -> list[dict]:
     from workflow.models import AuditLog

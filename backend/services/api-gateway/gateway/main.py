@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_fastapi_instrumentator import Instrumentator
 
+from gateway.auth import KeycloakVerifier
 from gateway.models import SCHEMA, Base
 from gateway.routes_api import events_router
 from gateway.routes_api import router as api_router
@@ -26,7 +27,7 @@ from gateway.seed import seed_users
 API_PREFIX = "/api/v1"
 
 
-def create_app(settings: Settings | None = None, services: dict | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, services: dict | None = None, keycloak=None) -> FastAPI:
     settings = settings or get_settings()
     engine = create_db_engine(settings.database_url, SCHEMA)
     session_factory = make_session_factory(engine)
@@ -42,6 +43,8 @@ def create_app(settings: Settings | None = None, services: dict | None = None) -
 
     app = FastAPI(title="Social Inbox – api-gateway", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
+    # OAuth2 resource server: verifies Keycloak tokens when enabled (gateway/auth.py)
+    app.state.keycloak = keycloak or (KeycloakVerifier(settings) if settings.keycloak_enabled else None)
     app.state.session_factory = session_factory
 
     # The Next.js frontend runs on another origin (localhost:3000).

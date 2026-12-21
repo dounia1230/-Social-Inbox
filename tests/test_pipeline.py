@@ -299,3 +299,25 @@ def test_send_failure_marks_message_failed_and_can_retry(stack):
     stack.telegram.send = original
     assert stack.api("POST", f"/drafts/{draft_id}/approve").json()["status"] == "sent"
     assert len(stack.telegram.sent) == 1
+
+
+# ---------------------------------------------------------------------- conversation + reclassification
+def test_conversation_history_shows_messages_and_sent_replies(stack):
+    first = stack.receive(QUESTION, conversation_id="tg:7")
+    stack.api("POST", f"/drafts/{detail(stack, first)['draft']['id']}/approve")
+    second = stack.receive("Merci ! Et le dimanche ?", conversation_id="tg:7")
+    conv = stack.api("GET", f"/messages/{second}/conversation").json()
+    assert [c["direction"] for c in conv] == ["in", "out", "in"]
+    assert conv[-1]["current"] is True
+
+
+def test_category_correction_is_a_human_label(stack):
+    mid = stack.receive(QUESTION)
+    low = stack.api("GET", "/reclassify", params={"maxConfidence": 1.01}).json()
+    assert mid in [i["id"] for i in low["items"]]
+    r = stack.api("POST", f"/messages/{mid}/category", json={"category": "vente"})
+    assert r.json()["category"]["id"] == "vente"
+    assert stack.api("POST", f"/messages/{mid}/category", json={"category": "nope"}).status_code == 422
+    with stack.workflow_app.state.session_factory() as db:
+        label = db.scalar(select(Label).where(Label.message_id == mid, Label.field == "category"))
+        assert (label.old_value, label.new_value) == ("question", "vente")

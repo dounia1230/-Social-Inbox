@@ -22,6 +22,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false  # one failing image must not cancel the others
       matrix:
         service: [api-gateway, channel-service, ml-inference-service, draft-service, workflow-service, dashboard-service]
     steps:

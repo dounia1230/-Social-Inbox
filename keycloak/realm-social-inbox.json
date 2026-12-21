@@ -1,0 +1,62 @@
+{
+  "realm": "social-inbox",
+  "displayName": "Social Inbox",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "bruteForceProtected": true,
+  "failureFactor": 10,
+  "accessTokenLifespan": 3600,
+  "ssoSessionIdleTimeout": 28800,
+  "internationalizationEnabled": true,
+  "supportedLocales": ["fr", "en"],
+  "defaultLocale": "fr",
+  "roles": {
+    "realm": [
+      { "name": "admin", "description": "Valide tous les niveaux de risque, y compris critique" },
+      { "name": "agent", "description": "Valide les niveaux faible, moyen et élevé" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "social-inbox-web",
+      "name": "Social Inbox (frontend)",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:3000/*"],
+      "webOrigins": ["http://localhost:3000"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/*"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "email": "admin@social-inbox.local",
+      "emailVerified": true,
+      "firstName": "Admin",
+      "lastName": "Keycloak",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "admin123", "temporary": false }],
+      "realmRoles": ["admin", "agent", "default-roles-social-inbox"]
+    },
+    {
+      "username": "agent",
+      "email": "agent@social-inbox.local",
+      "emailVerified": true,
+      "firstName": "Agent",
+      "lastName": "Keycloak",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "agent123", "temporary": false }],
+      "realmRoles": ["agent", "default-roles-social-inbox"]
+    }
+  ]
+}

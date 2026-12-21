@@ -8,7 +8,8 @@ envoi**, tableau de bord et chaîne MLOps (DVC, MLflow, CI/CD, Prometheus, Grafa
 
 | Service | Rôle | Fonctions |
 |---|---|---|
-| `web` | Interface (http://localhost:3000) : nginx sert `web/` et relaie `/api` vers la gateway | tous les écrans |
+| `web` | Frontend **Next.js 15 + TypeScript** (`frontend/`), exporté en statique et servi par nginx sur http://localhost:3000 ; `/api` relayé vers la gateway | tous les écrans |
+| `keycloak` (profil `keycloak`) | Serveur d'identité **OAuth2 / OpenID Connect** : utilisateurs, rôles `admin` / `agent`, connexion PKCE | F-14, sécurité |
 | `api-gateway` | Seul point d'entrée (port 8000) : JWT, rôles, CORS, limitation de débit, routage, SSE `/events` | F-14 |
 | `channel-service` + `channel-poller` | Telegram (long polling), Gmail (polling), faux canal de démo, idempotence, envoi par outbox | F-01, F-02, F-12 |
 | `ml-inference-service` | M1 spam, M2 importance, M3 catégorie ; bundle figé ; clé API ; journal des prédictions | F-06 à F-09 |
@@ -38,6 +39,32 @@ validation humaine (rôle vérifié côté serveur) ─► outbox ─► envoi s
 | Chaque prédiction journalisée (version, date, hash, sortie) | `inference/main.py` | `test_inference_requires_api_key_and_logs_predictions` |
 | Production uniquement via `ml/promote.py` (alias `champion`) | `ml/promote.py` | refus si un seuil n'est pas atteint |
 
+## Sécurité
+
+| Mécanisme | Où | Ce qu'il protège |
+|---|---|---|
+| **JWT** local (HS256, expiration 8 h) | `common/security.py`, `POST /auth/login` | Session de l'API ; mot de passe haché avec **bcrypt** |
+| **OAuth2 Authorization Code + PKCE** | `frontend/lib/oidc.ts` | Connexion par Keycloak : l'application ne voit jamais le mot de passe ; un code volé est inutilisable sans le `code_verifier` ; `state` contre le CSRF |
+| **Keycloak** (OpenID Connect) | `keycloak/realm-social-inbox.json` | Comptes, rôles `admin`/`agent`, protection contre la force brute, déconnexion unique |
+| Gateway = **serveur de ressources OAuth2** | `gateway/auth.py` | Vérifie le JWT Keycloak (RS256) avec les clés publiques **JWKS**, l'émetteur (`iss`), le client (`azp`), l'expiration ; lit les rôles du jeton |
+| **RBAC côté serveur** | `common/roles.py`, `workflow/routes.py` | Agent : faible → élevé ; admin seul pour critique (403 `forbidden_risk_level`), quel que soit le frontend |
+| Clés de service | `X-Internal-Key`, `X-API-Key` | Seule la gateway (et le worker) appelle les services internes ; le service ML exige sa clé |
+| Limitation de débit | `gateway/main.py` | 10 tentatives de connexion par minute et par IP |
+| Données client = données | `common/risk_rules.py`, `drafts/main.py` | Un texte qui tente de manipuler le niveau ou l'IA est ignoré (et le niveau monte) |
+| Échappement | React | Le texte des clients ne peut pas injecter de HTML (XSS) |
+| Secrets | `.env` (ignoré par Git) | Aucun secret dans le code |
+
+### Activer Keycloak
+
+```powershell
+# dans .env : KEYCLOAK_ENABLED=true
+docker compose --profile keycloak up -d --build
+```
+
+Puis http://localhost:3000 → **Se connecter avec Keycloak** → compte `admin` / `admin123` ou `agent` / `agent123`.
+Console d'administration Keycloak : http://localhost:8080 (`KC_BOOTSTRAP_ADMIN_*` du `.env`).
+Le login local reste disponible (démo sans Keycloak).
+
 ## Lancer le projet
 
 Prérequis : Docker Desktop. Facultatif : Ollama (sinon les brouillons utilisent un modèle de réponse).
@@ -51,6 +78,7 @@ docker compose --profile mlops up -d --build   # + MLflow (5000), Prometheus (90
 | URL | Quoi |
 |---|---|
 | **http://localhost:3000** | **Interface** (bouton « Simuler un message client » en admin) |
+| http://localhost:8080 | Keycloak (profil `keycloak`) |
 | http://localhost:8000/docs | API (Swagger) |
 | http://localhost:5000 | MLflow : runs et registre des modèles |
 | http://localhost:9090/alerts | Prometheus : alertes |
@@ -115,7 +143,7 @@ Alertes : service arrêté, latence p95 > 300 ms, erreurs > 2 %, dérive, correc
 ## Tests
 
 ```powershell
-poetry run pytest -q        # 66 tests, couverture du code métier : 88 %
+poetry run pytest -q        # 79 tests, couverture du code métier ≥ 80 %
 poetry run ruff check .
 ```
 
@@ -134,5 +162,13 @@ poetry run ruff check .
 
 WhatsApp, Facebook, Instagram, LinkedIn (affichés « Action requise »), Outlook, pièces jointes
 (attachment-service : MinIO + ClamAV), écrans Catégories / Reclassement / Candidats (données fictives).
-L'interface `web/` couvre les écrans branchés au backend. Pour le frontend Next.js de l'équipe,
-le client API typé est prêt dans `frontend/lib/api.ts`.
+L'écran Candidats est une démonstration sur données fictives (hors périmètre).
+
+## Frontend en développement
+
+```powershell
+cd frontend
+npm install
+copy .env.example .env.local      # NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+npm run dev                       # http://localhost:3000, rechargement à chaud
+```

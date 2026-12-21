@@ -22,7 +22,13 @@ def login(
     user = db.scalar(select(User).where(User.email == body.email.lower().strip()))
     # Same error whether the email or the password is wrong: we don't reveal
     # which accounts exist.
-    if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
+    # Keycloak users ("!keycloak" hash) can only sign in through Keycloak.
+    if (
+        user is None
+        or not user.is_active
+        or user.password_hash.startswith("!")
+        or not verify_password(body.password, user.password_hash)
+    ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_credentials")
 
     token = create_access_token(
@@ -33,6 +39,20 @@ def login(
         settings.jwt_expire_minutes,
     )
     return LoginResponse(access_token=token, user=UserOut.model_validate(user))
+
+
+@router.get("/config")
+def auth_config(settings: Settings = Depends(get_settings_dep)) -> dict:
+    """Public: tells the frontend whether to show "Se connecter avec Keycloak"."""
+    if not settings.keycloak_enabled:
+        return {"keycloak": None}
+    return {
+        "keycloak": {
+            "url": settings.keycloak_public_url,
+            "realm": settings.keycloak_realm,
+            "clientId": settings.keycloak_client_id,
+        }
+    }
 
 
 @router.get("/me", response_model=UserOut)

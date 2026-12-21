@@ -5392,6 +5392,9 @@ files = [
     {file = "pyjwt-2.15.1.tar.gz", hash = "sha256:4f259e80cdfb6b3fc18a7de51fd1ef9ec79652f25019bae68975ca2468a34df8"},
 ]
 
+[package.dependencies]
+cryptography = {version = ">=3.4.0", optional = true, markers = "extra == \"crypto\""}
+
 [package.extras]
 crypto = ["cryptography (>=3.4.0)"]
 
@@ -7531,4 +7534,4 @@ type = ["pytest-mypy (>=1.0.1) ; platform_python_implementation != \"PyPy\""]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14"
-content-hash = "84411dcc0743cf61f0a688daaa5107a8a3d73db51b6e56ac69fd5a2099fe1c7b"
+content-hash = "61a2261027c338cfe379bc951f434944e27f8d31429b265597b9fa620fbc5dce"

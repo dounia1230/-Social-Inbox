@@ -49,8 +49,8 @@ services:
       retries: 10
 
   # ------------------------------------------------------------------ interface
-  web:
-    build: { context: ., dockerfile: web/Dockerfile }
+  web:  # Next.js frontend (static export) + nginx, proxy /api -> api-gateway
+    build: { context: ., dockerfile: frontend/Dockerfile }
     ports: ["3000:80"]
     depends_on: [api-gateway]
     restart: unless-stopped
@@ -103,6 +103,22 @@ services:
   dashboard-service:
     <<: *service
     build: { context: ., dockerfile: backend/services/dashboard-service/Dockerfile }
+
+  # ------------------------------------------------------------------ identity (profile "keycloak")
+  # OAuth2 / OpenID Connect server. Enable with KEYCLOAK_ENABLED=true in .env, then:
+  #   docker compose --profile keycloak up -d
+  # Admin console: http://localhost:8080 (KC_BOOTSTRAP_ADMIN_* in .env)
+  keycloak:
+    profiles: [keycloak]
+    image: quay.io/keycloak/keycloak:26.1
+    command: ["start-dev", "--import-realm", "--http-port=8080"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
+    ports: ["8080:8080"]
+    volumes:
+      - ./keycloak/realm-social-inbox.json:/opt/keycloak/data/import/realm-social-inbox.json:ro
+    restart: unless-stopped
 
   # ------------------------------------------------------------------ MLOps (profile "mlops")
   mlflow:

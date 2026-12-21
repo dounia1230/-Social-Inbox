@@ -14,12 +14,13 @@ import secrets
 import httpx
 from common.events import EVENTS_CHANNEL
 from common.roles import CAN_VALIDATE_LABEL, Role
-from common.security import InvalidToken, decode_access_token, hash_password
+from common.security import InvalidToken, hash_password
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from gateway.auth import user_from_token
 from gateway.deps import get_current_user, get_db, require_role
 from gateway.models import User
 
@@ -141,6 +142,26 @@ def assign(
 @router.post("/messages/{message_id}/escalate", tags=["validation"])
 def escalate(message_id: str, request: Request, user: User = Depends(get_current_user)):
     return call(request, "workflow", "POST", f"/internal/messages/{message_id}/escalate", user)
+
+
+@router.get("/messages/{message_id}/conversation", tags=["inbox"])
+def conversation(message_id: str, request: Request):
+    return call(request, "workflow", "GET", f"/internal/messages/{message_id}/conversation")
+
+
+@router.get("/reclassify", tags=["categories"])
+def to_reclassify(request: Request, maxConfidence: float = 0.8):
+    return call(request, "workflow", "GET", "/internal/reclassify", params={"maxConfidence": maxConfidence})
+
+
+@router.post("/messages/{message_id}/category", tags=["categories"])
+def change_category(
+    message_id: str,
+    request: Request,
+    user: User = Depends(get_current_user),
+    body: dict = Body(..., examples=[{"category": "facture"}]),
+):
+    return call(request, "workflow", "POST", f"/internal/messages/{message_id}/category", user, body=body)
 
 
 @router.get("/attachments/{attachment_id}/download", tags=["inbox"])
@@ -398,10 +419,11 @@ events_router = APIRouter()  # no Depends: EventSource can't send headers, the t
 @events_router.get("/events", tags=["inbox"])
 async def events(request: Request, token: str = ""):
     s = request.app.state.settings
-    try:
-        decode_access_token(token, s.jwt_secret, s.jwt_algorithm)
-    except InvalidToken:
-        raise HTTPException(401, "not_authenticated") from None
+    with request.app.state.session_factory() as db:
+        try:
+            user_from_token(token, s, db, request.app.state.keycloak)
+        except InvalidToken:
+            raise HTTPException(401, "not_authenticated") from None
 
     async def stream():
         import redis.asyncio as aioredis

@@ -17,7 +17,7 @@ email-validator = "^2.2"
 prometheus-fastapi-instrumentator = ">=7.0"
 httpx = ">=0.27"
 # --- Auth (api-gateway) ---
-pyjwt = "^2.9"
+pyjwt = { extras = ["crypto"], version = "^2.9" }  # crypto: RS256 (Keycloak tokens)
 bcrypt = ">=4.2"
 # --- Async pipeline ---
 celery = "^5.4"
