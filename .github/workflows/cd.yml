@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false  # one failing image must not cancel the others
       matrix:
-        service: [api-gateway, channel-service, ml-inference-service, draft-service, workflow-service, dashboard-service]
+        service: [api-gateway, channel-service, ml-inference-service, draft-service, workflow-service, dashboard-service, web]
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +39,9 @@ jobs:
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           IMAGE=${{ env.REGISTRY }}/$OWNER/social-inbox-${{ matrix.service }}
-          docker build -f backend/services/${{ matrix.service }}/Dockerfile \
+          DOCKERFILE=backend/services/${{ matrix.service }}/Dockerfile
+          if [ "${{ matrix.service }}" = "web" ]; then DOCKERFILE=frontend/Dockerfile; fi
+          docker build -f $DOCKERFILE \
             --label org.opencontainers.image.revision=${{ github.sha }} \
             -t $IMAGE:${{ github.sha }} -t $IMAGE:latest .
           docker push $IMAGE:${{ github.sha }}
