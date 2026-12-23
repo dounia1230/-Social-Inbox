@@ -10,16 +10,22 @@
 
 from pathlib import Path
 
-SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]  # read, mark read, send
+SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]  # read, label imports, send approved replies
 
 
 def main() -> None:
     from google_auth_oauthlib.flow import InstalledAppFlow
 
-    flow = InstalledAppFlow.from_client_secrets_file("secrets/gmail_credentials.json", SCOPES)
-    creds = flow.run_local_server(port=0)
-    Path("secrets").mkdir(exist_ok=True)
-    Path("secrets/gmail_token.json").write_text(creds.to_json())
+    credentials = Path("secrets/gmail_credentials.json")
+    if not credentials.is_file():
+        raise SystemExit("Download a Google OAuth Desktop app client to secrets/gmail_credentials.json first.")
+    flow = InstalledAppFlow.from_client_secrets_file(str(credentials), SCOPES)
+    if flow.client_type != "installed":
+        raise SystemExit("Use a Google OAuth client of type Desktop app.")
+    creds = flow.run_local_server(port=0, prompt="consent")
+    if not creds.refresh_token:
+        raise SystemExit("Google did not return a refresh token. Authorize the Desktop app again.")
+    Path("secrets/gmail_token.json").write_text(creds.to_json(), encoding="utf-8")
     print("Token saved to secrets/gmail_token.json")
 
 

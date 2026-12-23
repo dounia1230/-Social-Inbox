@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from channel.adapters import FakeAdapter, Incoming
+from channel.adapters import FakeAdapter, GmailAdapter, Incoming
 from channel.ingest import ingest
 from channel.models import Message, Outbox
 
@@ -119,13 +119,17 @@ def channels(request: Request, db: Session = Depends(get_db)) -> list[dict]:
 
     def status_of(channel: str) -> str:
         adapter = adapters.get(channel)
+        if isinstance(adapter, FakeAdapter):
+            return "demo"
         if adapter is None:
             return "disconnected"
         return "connected"
 
-    email_details = []
-    if not Path(s.gmail_token_path).exists():
-        email_details.append("Mode démo : lancer gmail_auth pour connecter Gmail")
+    email_details = ["Autorisation OAuth Gmail requise."]
+    if isinstance(adapters.get("email"), GmailAdapter):
+        email_details = ["Les messages importés restent non lus et reçoivent le libellé SocialInboxImported."]
+    elif Path(s.gmail_token_path).exists():
+        email_details = ["Impossible de charger le jeton Gmail. Relancez l’autorisation OAuth."]
     tg_details = [] if s.telegram_bot_token else ["Mode démo : TELEGRAM_BOT_TOKEN absent du .env"]
     return [
         {
@@ -171,15 +175,14 @@ def channels(request: Request, db: Session = Depends(get_db)) -> list[dict]:
 def test_channel(channel_id: str, request: Request) -> dict:
     channel = {"ch_email": "email", "ch_telegram": "telegram"}.get(channel_id)
     adapter = request.app.state.adapters.get(channel) if channel else None
-    if adapter is None:
+    if adapter is None or isinstance(adapter, FakeAdapter):
         return {"ok": False, "latencyMs": 0}
     start = time.perf_counter()
     try:
-        adapter.test()
-        ok = True
+        account = adapter.test()
     except Exception:
-        ok = False
-    return {"ok": ok, "latencyMs": round((time.perf_counter() - start) * 1000)}
+        return {"ok": False, "latencyMs": round((time.perf_counter() - start) * 1000)}
+    return {"ok": True, "latencyMs": round((time.perf_counter() - start) * 1000), "account": account}
 
 
 @router.post("/fake/incoming", response_model=MessageOut)

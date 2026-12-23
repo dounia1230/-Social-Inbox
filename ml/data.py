@@ -296,7 +296,7 @@ def main() -> None:
     parser.add_argument("--out", default="data/messages.csv")
     args = parser.parse_args()
     df = generate(args.rows, args.seed)
-    df.to_csv(args.out, index=False)
+    df.to_csv(args.out, index=False, lineterminator="\n")
     print(f"{len(df)} messages -> {args.out}")
     print(df["spam_label"].value_counts().to_dict(), df["importance"].value_counts().to_dict())
 

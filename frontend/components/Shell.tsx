@@ -22,8 +22,8 @@ const NAV: { href: string; label: string; count?: "inbox" | "toValidate" | "spam
   { href: "/channels/", label: "Canaux et équipe", section: "Configuration" },
 ];
 
-export function Shell({ title, sub, children, actions }: {
-  title: string; sub?: string; children: React.ReactNode; actions?: React.ReactNode;
+export function Shell({ title, sub, children, actions, workspace }: {
+  title: string; sub?: string; children: React.ReactNode; actions?: React.ReactNode; workspace?: boolean;
 }) {
   const { user, ready, logout, counters, live, theme, toggleTheme } = useApp();
   const pathname = usePathname();
@@ -40,21 +40,19 @@ export function Shell({ title, sub, children, actions }: {
 
   return (
     <div className={`shell ${menuOpen ? "menu-open" : ""}`}>
-      <aside className="side">
-        <div className="brand">
-          <div className="brand-mark"><Logo /></div> Social Inbox
+      <aside className="side" id="workspace-navigation">
+        <Brand />
+        <div className={`live rail-live ${live ? "" : "off"}`}>
+          <span className="dot" />
+          {live ? "Temps réel actif" : "Actualisation toutes les 5 s"}
         </div>
         <Suspense fallback={<nav className="nav" />}>
           <Nav counters={counters} />
         </Suspense>
         <div className="side-foot">
-          <div className="who">
-            {user.name}
-            <small>{ROLE[user.role]} · {user.email}</small>
-          </div>
-          <div className={`live ${live ? "" : "off"}`}>
-            <span className="dot" />
-            {live ? "Temps réel actif" : "Mise à jour toutes les 5 s"}
+          <div className="rail-user">
+            <span className="rail-avatar" aria-hidden="true">{user.name.slice(0, 2).toUpperCase()}</span>
+            <div className="who">{user.name}<small>{ROLE[user.role]}</small></div>
           </div>
           <div className="row" style={{ marginTop: 10 }}>
             <button className="btn ghost" style={{ flex: 1 }} onClick={toggleTheme}>
@@ -66,7 +64,8 @@ export function Shell({ title, sub, children, actions }: {
       </aside>
       <main className="main">
         <div className="topbar">
-          <button className="btn menu-btn" onClick={() => setMenuOpen((o) => !o)} aria-label="Menu">☰</button>
+          <button className="btn menu-btn" onClick={() => setMenuOpen((o) => !o)} aria-label="Menu"
+            aria-controls="workspace-navigation" aria-expanded={menuOpen}>☰</button>
           <div style={{ minWidth: 0 }}>
             <h1>{title}</h1>
             {sub && <div className="sub">{sub}</div>}
@@ -79,7 +78,7 @@ export function Shell({ title, sub, children, actions }: {
             )}
           </div>
         </div>
-        <div className="content">{children}</div>
+        <div className={workspace ? "content workspace-content" : "content"}>{children}</div>
       </main>
       {simulating && (
         <Simulator
@@ -104,11 +103,12 @@ function Nav({ counters }: { counters: Record<"inbox" | "toValidate" | "spam", n
     return query ? query === `filter=${filter}` : filter !== "to_validate";
   };
   return (
-    <nav className="nav">
+    <nav className="nav" aria-label="Navigation principale">
       {NAV.map((item) => (
         <div key={item.href}>
           {item.section && <div className="nav-section">{item.section}</div>}
-          <Link href={item.href} className={isActive(item.href) ? "active" : ""}>
+          <Link href={item.href} className={isActive(item.href) ? "active" : ""}
+            aria-current={isActive(item.href) ? "page" : undefined}>
             <span>{item.label}</span>
             {item.count && (
               <span className={`count ${item.count === "toValidate" && counters.toValidate ? "hot" : ""}`}>
@@ -122,9 +122,9 @@ function Nav({ counters }: { counters: Record<"inbox" | "toValidate" | "spam", n
   );
 }
 
-export const Logo = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
-    <path d="M3 7h18v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#fff" />
-    <path d="M3 7l9 7 9-7" stroke="#4f46e5" strokeWidth="2" />
-  </svg>
+export const Brand = () => (
+  <div className="brand">
+    <span className="brand-mark" aria-hidden="true">SI</span>
+    <span>Social<span className="brand-accent"> Inbox</span></span>
+  </div>
 );

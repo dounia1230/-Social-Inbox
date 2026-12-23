@@ -54,13 +54,14 @@ class Settings(BaseSettings):
     gmail_credentials_path: str = "secrets/gmail_credentials.json"
     gmail_token_path: str = "secrets/gmail_token.json"
     gmail_account: str = ""
+    gmail_query: str = "in:inbox is:unread"
     poll_interval_seconds: int = 10
     # Fake channel: inject test messages without any external account.
     fake_channel_enabled: bool = True
 
     # --- draft-service ---
     ollama_url: str = "http://host.docker.internal:11434"
-    ollama_model: str = "qwen2.5:3b"
+    ollama_model: str = "qwen3:8b"
     ollama_embed_model: str = "nomic-embed-text"
     kb_dir: str = "kb"
 

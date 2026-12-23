@@ -13,7 +13,7 @@ from common.db import create_db_engine, init_db, make_session_factory
 from common.events import make_redis_publisher
 
 from channel.adapters import GmailAdapter, TelegramAdapter, build_adapters
-from channel.ingest import ingest
+from channel.ingest import ingest, retry_pending
 from channel.main import make_dispatcher
 from channel.models import SCHEMA, Base, Cursor
 
@@ -24,6 +24,12 @@ log = logging.getLogger("poller")
 def poll_once(session_factory, adapters, dispatch, publish) -> int:
     """One round over every real adapter. Returns the number of new messages."""
     created = 0
+    with session_factory() as db:
+        try:
+            retry_pending(db, dispatch, publish)
+        except Exception as exc:
+            log.warning("could not queue pending messages: %s", type(exc).__name__)
+            return 0
     for channel, adapter in adapters.items():
         if not isinstance(adapter, TelegramAdapter | GmailAdapter):
             continue  # fake adapter: nothing to poll
@@ -32,16 +38,17 @@ def poll_once(session_factory, adapters, dispatch, publish) -> int:
             offset = int(cursor.value) if cursor.value else None
             try:
                 items, next_offset = adapter.fetch(offset)
+                for item in items:
+                    _, is_new = ingest(db, item, dispatch, publish)
+                    created += is_new
+                    if isinstance(adapter, GmailAdapter):
+                        adapter.acknowledge(item.external_id)
+                if next_offset is not None:
+                    cursor.value = str(next_offset)
+                    db.add(cursor)
+                    db.commit()
             except Exception as exc:
-                log.warning("%s fetch failed: %s", channel, exc)
-                continue
-            for item in items:
-                _, is_new = ingest(db, item, dispatch, publish)
-                created += is_new
-            if next_offset is not None:
-                cursor.value = str(next_offset)
-                db.add(cursor)
-                db.commit()
+                log.warning("%s poll failed: %s", channel, type(exc).__name__)
     return created
 
 

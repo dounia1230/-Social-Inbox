@@ -76,41 +76,41 @@ function Inbox() {
   const pages = Math.max(1, Math.ceil((list?.total ?? 0) / PAGE_SIZE));
 
   return (
-    <Shell title="Boîte de réception" sub="Messages triés par risque puis par temps d'attente">
+    <Shell title="Boîte de validation" sub="Messages triés par risque et ancienneté" workspace>
       <div className="inbox">
-        <div className="card list">
+        <section className="list" aria-label="Liste des messages">
           <div className="list-tools">
-            <div className="row">
+            <input type="search" aria-label="Rechercher un message" placeholder="Rechercher un client ou un message…"
+              value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+            <div className="row inbox-filters">
               {FILTERS.map(([f, label]) => (
                 <button key={f} data-f={f} className={`chip ${filter === f ? "active" : ""}`}
+                  aria-pressed={filter === f}
                   onClick={() => { setFilter(f); setPage(1); writeUrl(f, selected); }}>{label}</button>
               ))}
             </div>
-            <div className="row">
-              <input type="text" placeholder="Rechercher un client ou un texte…" value={q} style={{ flex: 1 }}
-                onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-              <select value={category} style={{ width: 150 }} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
-                <option value="">Toutes catégories</option>
-                {cats.map((c) => <option key={c.id} value={c.id}>{c.label} ({c.count})</option>)}
-              </select>
-            </div>
+            <select aria-label="Catégorie" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
+              <option value="">Toutes catégories</option>
+              {cats.map((c) => <option key={c.id} value={c.id}>{c.label} ({c.count})</option>)}
+            </select>
           </div>
           {!list ? <Loading /> : list.items.length === 0 ? (
             <div className="empty">Aucun message{filter || q || category ? " pour ce filtre" : ""}.</div>
           ) : list.items.map((m) => (
-            <div key={m.id} data-id={m.id} className={`item risk-${m.risk.level} ${m.id === selected ? "selected" : ""}`} onClick={() => choose(m.id)}>
-              <div className="top">
-                <ChannelBadge channel={m.channel} />
+            <button key={m.id} type="button" data-id={m.id} aria-pressed={m.id === selected}
+              className={`item risk-${m.risk.level} ${m.id === selected ? "selected" : ""}`} onClick={() => choose(m.id)}>
+              <span className="top">
                 <span className="name">{m.contact.name}</span>
                 <span className="time">{ago(m.receivedAt)}</span>
-              </div>
-              <div className="preview">{m.preview}</div>
-              <div className="row">
+              </span>
+              <span className="preview">{m.preview}</span>
+              <span className="row">
+                <ChannelBadge channel={m.channel} />
                 <RiskPill level={m.risk.level} />
                 <span className="pill">{m.category.label}</span>
                 <span className="status">{m.status === "analyzing" && <><Spinner /> </>}{STATUS[m.status]}</span>
-              </div>
-            </div>
+              </span>
+            </button>
           ))}
           <div className="pager">
             <span className="muted small">{list?.total ?? 0} message{(list?.total ?? 0) > 1 ? "s" : ""}</span>
@@ -120,7 +120,7 @@ function Inbox() {
               <button className="btn sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>›</button>
             </span>
           </div>
-        </div>
+        </section>
         <div className="detail">
           {selected ? (
             <Detail key={selected} id={selected} onChanged={() => loadList().catch(() => {})}
@@ -211,151 +211,155 @@ function Detail({ id, onChanged, onDirty }: { id: string; onChanged: () => void;
   };
 
   return (
-    <>
-      <div className="card stack">
-        <div className="row">
-          <ChannelBadge channel={d.channel} />
-          <strong style={{ fontSize: 16 }}>{d.contact.name}</strong>
-          <span className="muted">{d.contact.handle}</span>
-          {d.contact.orderRef && <span className="pill">Commande {d.contact.orderRef}</span>}
-          <span className="spacer" />
-          <span className="muted small">{dateTime(d.receivedAt)}</span>
-        </div>
-        {d.subject && <div><strong>Objet :</strong> {d.subject}</div>}
-        <div className="msg">{d.text}</div>
-        <div className="row">
-          <span className="pill">{STATUS[d.status]}</span>
-          <span className="muted small">Langue : {d.language}</span>
-          <span className="spacer" />
-          {a.risk.level !== "critical" && !["sent", "spam"].includes(d.status) && (
-            <button className="btn sm" id="escalate" onClick={escalate} disabled={!!busy}>Passer à l'administrateur</button>
-          )}
-        </div>
-      </div>
-
-      {a.state === "done" && (
-        <>
-          <div className="analysis">
-            <div className="card">
-              <h3>Spam (M1)</h3>
-              <div className="big">{VERDICT[a.spam.verdict]}</div>
-              <div className="muted small">Score {a.spam.score}/100</div>
-              <Meter value={a.spam.score} />
-            </div>
-            <div className="card">
-              <h3>Catégorie (M3)</h3>
-              <div className="big">{a.category.label}</div>
-              <div className="muted small">Confiance {Math.round(a.category.confidence * 100)} %</div>
-              <Meter value={a.category.confidence * 100} />
-            </div>
-            <div className="card">
-              <h3>Risque final</h3>
-              <div className="big"><RiskPill level={a.risk.level} /> <span className="muted small">{a.risk.score}/100</span></div>
-              {a.risk.reasons.length ? (
-                <ul className="reasons">{a.risk.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
-              ) : <div className="muted small">Décision du modèle M2</div>}
-            </div>
-          </div>
-          {a.risk.alert && <div className={`banner ${a.risk.level === "critical" ? "critical" : "high"}`}>{a.risk.alert}</div>}
-          <div className="muted small">
-            Modèle : {a.modelVersion} · risque final = max(modèle, règles dures, niveau de la conversation)
-          </div>
-        </>
-      )}
-
-      {history.length > 1 && (
-        <div className="card">
-          <h2>Historique de la conversation</h2>
-          <div className="timeline">
-            {history.map((c) => (
-              <div key={c.id} className={`bubble ${c.direction} ${c.current ? "current" : ""}`}>
-                {c.text}
-                <span className="meta">
-                  {c.direction === "out" ? "Réponse envoyée" : c.current ? "Ce message" : STATUS[c.status as keyof typeof STATUS] ?? c.status}
-                  {" · "}{dateTime(c.at)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {d.status === "analyzing" && (
-        <div className="card"><Spinner /> Analyse en cours : tri, risque puis rédaction du brouillon…</div>
-      )}
-
-      {d.status === "spam" && (
-        <div className="card">
-          <div className="banner info">
-            Classé {VERDICT[a.spam.verdict]} : aucun brouillon, aucune réponse (règle n°2). Gérez-le dans l'écran Spam.
-          </div>
-        </div>
-      )}
-
-      {d.status === "sent" && (
-        <div className="card">
-          <div className="banner ok">Réponse envoyée sur {CHANNEL[d.channel]} après validation humaine.</div>
-          {draft && <div className="msg" style={{ marginTop: 12 }}>{draft.text}</div>}
-        </div>
-      )}
-
-      {editable && draft && (
-        <div className="card stack">
+    <div className="message-workspace">
+      <article className="conversation-pane stack" aria-label="Conversation">
+        <div className="card stack conversation-card">
           <div className="row">
-            <h2 style={{ margin: 0 }}>Brouillon proposé par l'IA</h2>
-            <span className="pill accent">version {draft.version}</span>
-            {draft.status === "edited" && <span className="pill">modifié</span>}
-            {d.status === "failed" && <span className="pill bad">échec d'envoi</span>}
-          </div>
-          <textarea id="draft" value={text} onChange={(e) => { setText(e.target.value); editing.current = true; onDirty(e.target.value !== draft.text); }} />
-          <div>
-            <h3>Sources utilisées</h3>
-            <div className="sources">
-              {draft.sources.length ? draft.sources.map((s) => <span key={s} className="source">{s}</span>)
-                : <span className="muted small">Aucune : réponse générique, à compléter si besoin</span>}
-            </div>
-          </div>
-          {draft.commitments.length > 0 && (
-            <div><h3>Engagements pris</h3><ul className="reasons">{draft.commitments.map((c) => <li key={c}>{c}</li>)}</ul></div>
-          )}
-          <div className="row">
-            <button className="btn primary" id="approve" disabled={!d.permissions.canApprove || !!busy} onClick={approve}>
-              {busy === "approve" ? <Spinner /> : "Approuver et envoyer"}
-            </button>
-            <button className="btn" id="save" disabled={!isDirty || !!busy} onClick={save}>Enregistrer</button>
+            <ChannelBadge channel={d.channel} />
+            <strong style={{ fontSize: 16 }}>{d.contact.name}</strong>
+            <span className="muted">{d.contact.handle}</span>
+            {d.contact.orderRef && <span className="pill">Commande {d.contact.orderRef}</span>}
             <span className="spacer" />
-            <button className="btn danger" id="reject" disabled={!!busy} onClick={reject}>Rejeter</button>
+            <span className="muted small">{dateTime(d.receivedAt)}</span>
           </div>
-          {!d.permissions.canApprove && (
-            <div className="banner critical">
-              Risque critique : seul un administrateur peut approuver ce brouillon. Vous pouvez le modifier et le laisser à l'administrateur.
+          {d.subject && <div><strong>Objet :</strong> {d.subject}</div>}
+          <div className="msg">{d.text}</div>
+          <div className="row">
+            <span className="pill">{STATUS[d.status]}</span>
+            <span className="muted small">Langue : {d.language}</span>
+            <span className="spacer" />
+            {a.risk.level !== "critical" && !["sent", "spam"].includes(d.status) && (
+              <button className="btn sm" id="escalate" onClick={escalate} disabled={!!busy}>Passer à l'administrateur</button>
+            )}
+          </div>
+        </div>
+
+        {history.length > 1 && (
+          <div className="card">
+            <h2>Historique de la conversation</h2>
+            <div className="timeline">
+              {history.map((c) => (
+                <div key={c.id} className={`bubble ${c.direction} ${c.current ? "current" : ""}`}>
+                  {c.text}
+                  <span className="meta">
+                    {c.direction === "out" ? "Réponse envoyée" : c.current ? "Ce message" : STATUS[c.status as keyof typeof STATUS] ?? c.status}
+                    {" · "}{dateTime(c.at)}
+                  </span>
+                </div>
+              ))}
             </div>
-          )}
-          <div className="row">
-            <input type="text" id="instruction" placeholder="Consigne pour régénérer (ex. proposer un remplacement)"
-              value={instruction} onChange={(e) => setInstruction(e.target.value)} style={{ flex: 1 }} />
-            <button className="btn" id="regen" disabled={!!busy} onClick={regenerate}>{busy === "regen" ? <Spinner /> : "Régénérer"}</button>
           </div>
-        </div>
-      )}
+        )}
+      </article>
 
-      {!editable && ["to_validate", "rejected", "failed"].includes(d.status) && (
-        <div className="card stack">
-          <h2 style={{ margin: 0 }}>Réponse manuelle</h2>
-          {d.status === "rejected" && (
-            <div className="banner info">Brouillon rejeté : il ne sera jamais envoyé. Vous pouvez écrire la réponse vous-même.</div>
-          )}
-          <textarea id="manual" placeholder="Écrire la réponse…" value={manual} onChange={(e) => setManual(e.target.value)} />
-          <div className="row">
-            <button className="btn primary" id="send-manual" disabled={!d.permissions.canApprove || !manual.trim() || !!busy} onClick={sendManual}>
-              Envoyer
-            </button>
-            {!d.permissions.canApprove && <span className="muted small">Message critique : réservé à un administrateur.</span>}
+      <aside className="review-pane stack" aria-label="Analyse et validation">
+        {a.state === "done" && (
+          <>
+            <div className="analysis">
+              <div className="card">
+                <h3>Spam (M1)</h3>
+                <div className="big">{VERDICT[a.spam.verdict]}</div>
+                <div className="muted small">Score {a.spam.score}/100</div>
+                <Meter value={a.spam.score} />
+              </div>
+              <div className="card">
+                <h3>Catégorie (M3)</h3>
+                <div className="big">{a.category.label}</div>
+                <div className="muted small">Confiance {Math.round(a.category.confidence * 100)} %</div>
+                <Meter value={a.category.confidence * 100} />
+              </div>
+              <div className="card">
+                <h3>Risque final</h3>
+                <div className="big"><RiskPill level={a.risk.level} /> <span className="muted small">{a.risk.score}/100</span></div>
+                {a.risk.reasons.length ? (
+                  <ul className="reasons">{a.risk.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+                ) : <div className="muted small">Décision du modèle M2</div>}
+              </div>
+            </div>
+            {a.risk.alert && <div className={`banner ${a.risk.level === "critical" ? "critical" : "high"}`}>{a.risk.alert}</div>}
+            <div className="muted small">
+              Modèle : {a.modelVersion} · risque final = max(modèle, règles dures, niveau de la conversation)
+            </div>
+          </>
+        )}
+
+        {d.status === "analyzing" && (
+          <div className="card"><Spinner /> Analyse en cours : tri, risque puis rédaction du brouillon…</div>
+        )}
+
+        {d.status === "spam" && (
+          <div className="card">
+            <div className="banner info">
+              Classé {VERDICT[a.spam.verdict]} : aucun brouillon, aucune réponse (règle n°2). Gérez-le dans l'écran Spam.
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      <div className="muted small">Catégorie actuelle : {CATEGORY_LABEL[a.category.id] ?? a.category.id} · corrigeable dans l'écran Reclassement.</div>
-    </>
+        {d.status === "sent" && (
+          <div className="card">
+            <div className="banner ok">Réponse envoyée sur {CHANNEL[d.channel]} après validation humaine.</div>
+            {draft && <div className="msg" style={{ marginTop: 12 }}>{draft.text}</div>}
+          </div>
+        )}
+
+        {editable && draft && (
+          <div className="card stack">
+            <div className="row">
+              <h2 style={{ margin: 0 }}>Brouillon proposé par l'IA</h2>
+              <span className="pill accent">version {draft.version}</span>
+              {draft.status === "edited" && <span className="pill">modifié</span>}
+              {d.status === "failed" && <span className="pill bad">échec d'envoi</span>}
+            </div>
+            <textarea id="draft" aria-label="Brouillon de réponse" value={text} onChange={(e) => { setText(e.target.value); editing.current = true; onDirty(e.target.value !== draft.text); }} />
+            <div>
+              <h3>Sources utilisées</h3>
+              <div className="sources">
+                {draft.sources.length ? draft.sources.map((s) => <span key={s} className="source">{s}</span>)
+                  : <span className="muted small">Aucune : réponse générique, à compléter si besoin</span>}
+              </div>
+            </div>
+            {draft.commitments.length > 0 && (
+              <div><h3>Engagements pris</h3><ul className="reasons">{draft.commitments.map((c) => <li key={c}>{c}</li>)}</ul></div>
+            )}
+            <div className="row">
+              <button className="btn primary" id="approve" disabled={!d.permissions.canApprove || !!busy} onClick={approve}>
+                {busy === "approve" ? <Spinner /> : "Approuver et envoyer"}
+              </button>
+              <button className="btn" id="save" disabled={!isDirty || !!busy} onClick={save}>Enregistrer</button>
+              <span className="spacer" />
+              <button className="btn danger" id="reject" disabled={!!busy} onClick={reject}>Rejeter</button>
+            </div>
+            {!d.permissions.canApprove && (
+              <div className="banner critical">
+                Risque critique : seul un administrateur peut approuver ce brouillon. Vous pouvez le modifier et le laisser à l'administrateur.
+              </div>
+            )}
+            <div className="row">
+              <input type="text" id="instruction" placeholder="Consigne pour régénérer (ex. proposer un remplacement)"
+                value={instruction} onChange={(e) => setInstruction(e.target.value)} style={{ flex: 1 }} />
+              <button className="btn" id="regen" disabled={!!busy} onClick={regenerate}>{busy === "regen" ? <Spinner /> : "Régénérer"}</button>
+            </div>
+          </div>
+        )}
+
+        {!editable && ["to_validate", "rejected", "failed"].includes(d.status) && (
+          <div className="card stack">
+            <h2 style={{ margin: 0 }}>Réponse manuelle</h2>
+            {d.status === "rejected" && (
+              <div className="banner info">Brouillon rejeté : il ne sera jamais envoyé. Vous pouvez écrire la réponse vous-même.</div>
+            )}
+            <textarea id="manual" placeholder="Écrire la réponse…" value={manual} onChange={(e) => setManual(e.target.value)} />
+            <div className="row">
+              <button className="btn primary" id="send-manual" disabled={!d.permissions.canApprove || !manual.trim() || !!busy} onClick={sendManual}>
+                Envoyer
+              </button>
+              {!d.permissions.canApprove && <span className="muted small">Message critique : réservé à un administrateur.</span>}
+            </div>
+          </div>
+        )}
+
+        <div className="muted small">Catégorie actuelle : {CATEGORY_LABEL[a.category.id] ?? a.category.id} · corrigeable dans l'écran Reclassement.</div>
+      </aside>
+    </div>
   );
 }

@@ -9,13 +9,17 @@ stages:
       size: 423681
     - path: ml/schema.py
       hash: md5
-      md5: 99a570e79cdf62fd505e3e1054cf62d2
-      size: 1457
+      md5: f8a88213625559240d66bcf0aab7f86f
+      size: 1497
+    - path: poetry.lock
+      hash: md5
+      md5: 89feac4a75e62945f0b0ee0b2f28741a
+      size: 722291
     outs:
     - path: data/validation.txt
       hash: md5
-      md5: 2906409e2a6674a26a356ee1454abb83
-      size: 35
+      md5: 60fca5bf00022e3edcdfaa11dbcd0ded
+      size: 36
   prepare:
     cmd: python -m ml.prepare data/messages.csv data/prepared
     deps:
@@ -25,12 +29,16 @@ stages:
       size: 423681
     - path: data/validation.txt
       hash: md5
-      md5: 2906409e2a6674a26a356ee1454abb83
-      size: 35
+      md5: 60fca5bf00022e3edcdfaa11dbcd0ded
+      size: 36
     - path: ml/prepare.py
       hash: md5
-      md5: 9be5a3706166eb8dced3a38e954500b7
-      size: 1785
+      md5: df58649b20932873a7db88dc0233f5f8
+      size: 1853
+    - path: poetry.lock
+      hash: md5
+      md5: 89feac4a75e62945f0b0ee0b2f28741a
+      size: 722291
     outs:
     - path: data/prepared
       hash: md5
@@ -42,8 +50,8 @@ stages:
     deps:
     - path: backend/libs/common/common/baselines.py
       hash: md5
-      md5: 2cc052040250e85bd90ad4408328f3b8
-      size: 2846
+      md5: b6cf6623682b457c0bf3faa333f087e4
+      size: 2959
     - path: data/prepared
       hash: md5
       md5: a9caa5e0a0d1ea14266b0da679f9c50a.dir
@@ -51,17 +59,21 @@ stages:
       nfiles: 3
     - path: ml/models.py
       hash: md5
-      md5: f18f930c76f92c92ee1aba94409552bb
-      size: 1499
+      md5: 7614677723d6bd3af9d444bfbf756075
+      size: 1542
     - path: ml/train.py
       hash: md5
-      md5: d6836745b2b89b4c2648ca695209da3f
-      size: 3840
+      md5: 77cb44261a2332692fe169898417ab6a
+      size: 3939
+    - path: poetry.lock
+      hash: md5
+      md5: 89feac4a75e62945f0b0ee0b2f28741a
+      size: 722291
     outs:
     - path: models/candidate
       hash: md5
-      md5: c162d9b0d74abf67c42265f927d9da3e.dir
-      size: 1151720
+      md5: b5a4dcb2aedd949d8163320b358a76a9.dir
+      size: 1151757
       nfiles: 4
   evaluate:
     cmd: python -m ml.evaluate data/prepared models/candidate 
@@ -69,8 +81,8 @@ stages:
     deps:
     - path: backend/libs/common/common/risk_rules.py
       hash: md5
-      md5: e3eec8fbe40e314463b9c6cf39c79063
-      size: 5811
+      md5: b89d09f1e559813b559fe3fb855b22eb
+      size: 5968
     - path: data/prepared
       hash: md5
       md5: a9caa5e0a0d1ea14266b0da679f9c50a.dir
@@ -78,15 +90,19 @@ stages:
       nfiles: 3
     - path: ml/evaluate.py
       hash: md5
-      md5: d95eb4aa162e7bed0bb2de9e21cad4bd
-      size: 5111
+      md5: b4bcac0a6af7b78063c7779b5bd9150d
+      size: 5233
     - path: models/candidate
       hash: md5
-      md5: c162d9b0d74abf67c42265f927d9da3e.dir
-      size: 1151720
+      md5: b5a4dcb2aedd949d8163320b358a76a9.dir
+      size: 1151757
       nfiles: 4
+    - path: poetry.lock
+      hash: md5
+      md5: 89feac4a75e62945f0b0ee0b2f28741a
+      size: 722291
     outs:
     - path: metrics/metrics.json
       hash: md5
-      md5: b3844a9db8985b5dcc8997fbbf679e07
-      size: 762
+      md5: ec5be916057113e93e4b7e8c5d1eeaa8
+      size: 794

@@ -27,7 +27,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-    ports: ["5432:5432"]
+    ports: ["${APP_BIND_IP:-127.0.0.1}:5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./backend/db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
@@ -51,7 +51,7 @@ services:
   # ------------------------------------------------------------------ interface
   web:  # Next.js frontend (static export) + nginx, proxy /api -> api-gateway
     build: { context: ., dockerfile: frontend/Dockerfile }
-    ports: ["3000:80"]
+    ports: ["${APP_BIND_IP:-127.0.0.1}:3000:80"]
     depends_on: [api-gateway]
     restart: unless-stopped
 
@@ -59,7 +59,7 @@ services:
   api-gateway:
     <<: *service
     build: { context: ., dockerfile: backend/services/api-gateway/Dockerfile }
-    ports: ["8000:8000"]
+    ports: ["${APP_BIND_IP:-127.0.0.1}:${APP_API_PORT:-8000}:8000"]
 
   channel-service:
     <<: *service
@@ -73,7 +73,8 @@ services:
     image: social-inbox-channel-service
     command: ["python", "-m", "channel.poller"]
     volumes: ["./secrets:/srv/service/secrets:ro"]
-    depends_on: [channel-service]
+    depends_on:
+      channel-service: { condition: service_healthy }
     healthcheck: { disable: true }
 
   workflow-service:

@@ -4,18 +4,19 @@ import { useCallback, useEffect, useState } from "react";
 import { useApp } from "@/components/providers";
 import { Shell } from "@/components/Shell";
 import { ChannelBadge, Loading, Spinner } from "@/components/ui";
-import { api, ChannelInfo, errorMessage, Member, Role } from "@/lib/api";
+import { api, ChannelInfo, ChannelTest, errorMessage, Member, Role } from "@/lib/api";
 import { ago, ROLE } from "@/lib/format";
 
 const STATUS: Record<ChannelInfo["status"], [string, string]> = {
   connected: ["ok", "Connecté"], action_required: ["warn", "Action requise"], disconnected: ["bad", "Déconnecté"],
+  demo: ["warn", "Mode démo"],
 };
 
 export default function ChannelsPage() {
   const { user, version, toast } = useApp();
   const [channels, setChannels] = useState<ChannelInfo[] | null>(null);
   const [team, setTeam] = useState<Member[]>([]);
-  const [tests, setTests] = useState<Record<string, string>>({});
+  const [tests, setTests] = useState<Record<string, ChannelTest | "pending">>({});
   const [invite, setInvite] = useState<{ name: string; email: string; role: Role }>({ name: "", email: "", role: "agent" });
   const [invited, setInvited] = useState<string | null>(null);
   const isAdmin = user?.role === "admin";
@@ -27,11 +28,14 @@ export default function ChannelsPage() {
   useEffect(() => { if (user) load().catch((e) => toast(errorMessage(e), "err")); }, [user, load, version, toast]);
 
   async function test(id: string) {
-    setTests((t) => ({ ...t, [id]: "…" }));
+    setTests((t) => ({ ...t, [id]: "pending" }));
     try {
-      const r = await api.testChannel(id);
-      setTests((t) => ({ ...t, [id]: r.ok ? `OK · ${r.latencyMs} ms` : "Échec" }));
-    } catch (e) { toast(errorMessage(e), "err"); }
+      const result = await api.testChannel(id);
+      setTests((t) => ({ ...t, [id]: result }));
+    } catch (e) {
+      setTests((t) => ({ ...t, [id]: { ok: false, latencyMs: 0 } }));
+      toast(errorMessage(e), "err");
+    }
   }
 
   async function sendInvite() {
@@ -52,20 +56,10 @@ export default function ChannelsPage() {
         <div className="stack">
           <div className="grid k4">
             {channels.map((c) => (
-              <div key={c.id} className="card stack" style={{ gap: 8 }}>
-                <div className="row"><ChannelBadge channel={c.type} /><span className="spacer" /><span className={`pill ${STATUS[c.status][0]}`}>{STATUS[c.status][1]}</span></div>
-                <div><strong>{c.provider}</strong><div className="muted small">{c.account}</div></div>
-                <div className="muted small">Dernier message : {c.lastMessageAt ? ago(c.lastMessageAt) : "—"}</div>
-                {c.details.map((d) => <div key={d} className="small" style={{ color: "var(--medium)" }}>{d}</div>)}
-                {isAdmin && c.status === "connected" && (
-                  <div className="row">
-                    <button className="btn sm" data-test={c.id} onClick={() => test(c.id)}>Tester la connexion</button>
-                    <span className="small" id={`t-${c.id}`}>{tests[c.id] === "…" ? <Spinner /> : tests[c.id]}</span>
-                  </div>
-                )}
-              </div>
+              <ChannelCard key={c.id} channel={c} result={tests[c.id]} isAdmin={isAdmin} onTest={() => test(c.id)} />
             ))}
           </div>
+          {isAdmin && <GmailSetup />}
           <div className="grid k2">
             <div className="card">
               <h2>Équipe</h2>
@@ -105,5 +99,54 @@ export default function ChannelsPage() {
         </div>
       )}
     </Shell>
+  );
+}
+
+function ChannelCard({ channel, result, isAdmin, onTest }: {
+  channel: ChannelInfo; result?: ChannelTest | "pending"; isAdmin: boolean; onTest: () => void;
+}) {
+  const tested = result && result !== "pending" ? result : undefined;
+  const status = tested?.ok === false ? "action_required" : channel.status;
+  return (
+    <div className="card stack">
+      <div className="row">
+        <ChannelBadge channel={channel.type} />
+        <span className="spacer" />
+        <span className={`pill ${STATUS[status][0]}`}>{STATUS[status][1]}</span>
+      </div>
+      <div><strong>{channel.provider}</strong><div className="muted small">{tested?.account ?? channel.account}</div></div>
+      <div className="muted small">Dernier message importé · {channel.lastMessageAt ? ago(channel.lastMessageAt) : "—"}</div>
+      {channel.details.map((detail) => <div key={detail} className="small muted">{detail}</div>)}
+      {isAdmin && channel.status === "connected" && (
+        <div className="row">
+          <button className="btn sm" data-test={channel.id} onClick={onTest} disabled={result === "pending"}>
+            Tester la connexion
+          </button>
+          <span className="small" role="status">
+            {result === "pending" ? <Spinner /> : tested &&
+              (tested.ok ? `Vérifiée · ${tested.latencyMs} ms` : "Connexion impossible")}
+          </span>
+        </div>
+      )}
+      {isAdmin && channel.id === "ch_email" && status !== "connected" && (
+        <a className="small" href="#gmail-setup">Configurer Gmail</a>
+      )}
+    </div>
+  );
+}
+
+function GmailSetup() {
+  return (
+    <details className="card gmail-setup">
+      <summary>Autoriser un compte Gmail</summary>
+      <ol id="gmail-setup">
+        <li>Activez l’API Gmail dans Google Cloud et créez un client OAuth de type <strong>Application de bureau</strong>.</li>
+        <li>Ajoutez le compte Gmail aux utilisateurs de test si l’application est en mode test.</li>
+        <li>Enregistrez le fichier JSON téléchargé dans <code>secrets/gmail_credentials.json</code>.</li>
+        <li>Depuis le dossier du projet, exécutez <code>poetry run python backend/services/channel-service/channel/gmail_auth.py</code>,
+          puis autorisez le compte dans Google.</li>
+        <li>Exécutez <code>docker compose restart channel-service channel-poller</code>, puis actualisez cette page et testez la connexion.</li>
+      </ol>
+    </details>
   );
 }

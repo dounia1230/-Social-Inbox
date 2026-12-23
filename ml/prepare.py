@@ -39,7 +39,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     parts = split(pd.read_csv(src, dtype=str))
     for name, part in parts.items():
-        part.to_csv(out / f"{name}.csv", index=False)
+        part.to_csv(out / f"{name}.csv", index=False, lineterminator="\n")
         print(f"{name}: {len(part)} rows")
 
 

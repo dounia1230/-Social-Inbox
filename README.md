@@ -13,7 +13,7 @@ envoi**, tableau de bord et chaîne MLOps (DVC, MLflow, CI/CD, Prometheus, Grafa
 | `api-gateway` | Seul point d'entrée (port 8000) : JWT, rôles, CORS, limitation de débit, routage, SSE `/events` | F-14 |
 | `channel-service` + `channel-poller` | Telegram (long polling), Gmail (polling), faux canal de démo, idempotence, envoi par outbox | F-01, F-02, F-12 |
 | `ml-inference-service` | M1 spam, M2 importance, M3 catégorie ; bundle figé ; clé API ; journal des prédictions | F-06 à F-09 |
-| `draft-service` | Brouillon RAG : pgvector + Ollama (`qwen2.5:3b`, `nomic-embed-text`), sources citées | F-10 |
+| `draft-service` | Brouillon RAG : pgvector + Ollama (`qwen3:8b`, `nomic-embed-text`), sources citées | F-10 |
 | `workflow-service` + `worker` (Celery) | États, règles de validation, risque final, audit, corrections humaines | F-11, F-15 |
 | `dashboard-service` | Statistiques de `GET /stats` | F-13 |
 
@@ -89,7 +89,7 @@ Comptes de démo : `admin@social-inbox.local / admin123`, `agent@social-inbox.lo
 ### Ollama (brouillons IA)
 
 ```powershell
-ollama pull qwen2.5:3b
+ollama pull qwen3:8b
 ollama pull nomic-embed-text
 ```
 
@@ -98,7 +98,34 @@ ollama pull nomic-embed-text
 | Canal | Étapes |
 |---|---|
 | Telegram | Créer un bot avec @BotFather, mettre le token dans `TELEGRAM_BOT_TOKEN` du `.env`, puis `docker compose up -d` |
-| Gmail | Google Cloud : activer l'API Gmail, créer un client OAuth « Desktop », l'enregistrer dans `secrets/gmail_credentials.json`, puis lancer `poetry run python backend/services/channel-service/channel/gmail_auth.py` |
+| Gmail | Suivre la configuration OAuth ci-dessous. |
+
+#### Connecter Gmail sur le poste local
+
+1. Dans Google Cloud, activer l'API Gmail, configurer l'écran de consentement OAuth et créer un client
+   **Application de bureau**. Si l'application est en mode test, ajouter l'adresse Gmail à **Audience → Utilisateurs
+   de test**. [Guide Gmail de Google](https://developers.google.com/workspace/gmail/api/quickstart/python)
+2. Enregistrer le JSON du client dans `secrets/gmail_credentials.json`, puis lancer les commandes ci-dessous
+   depuis la racine du projet. Le navigateur demande de choisir et d'autoriser le compte Gmail.
+
+   ```powershell
+   poetry run python backend/services/channel-service/channel/gmail_auth.py
+   docker compose restart channel-service channel-poller
+   ```
+
+3. Ouvrir **Canaux et équipe → Gmail API → Tester la connexion** avec un compte administrateur.
+   Le test récupère l'adresse du compte autorisé.
+4. Envoyer un message d'essai au compte Gmail et attendre son affichage dans la boîte de validation.
+   Une approbation explicite déclenche l'envoi d'une réponse.
+
+Par défaut, `GMAIL_QUERY` correspond aux messages non lus de la boîte de réception. Pour limiter un
+essai aux messages portant le libellé Gmail `social-inbox-test`, renseigner
+`GMAIL_QUERY=in:inbox label:social-inbox-test` dans `.env` **avant** de lancer
+`docker compose up -d channel-service channel-poller`. L'import préserve le statut de lecture et ajoute
+`SocialInboxImported` après stockage et mise en file. Le fichier `secrets/gmail_token.json` reste sur le poste.
+
+L'interface, l'API et PostgreSQL écoutent sur le loopback par défaut (`APP_BIND_IP=127.0.0.1`).
+Si le port 8000 est occupé, `APP_API_PORT` change le port publié de l'API sans changer l'adresse de l'interface.
 
 Sans compte externe, le **faux canal** fait tout : `POST /api/v1/dev/fake-message` (admin).
 
@@ -107,6 +134,7 @@ Sans compte externe, le **faux canal** fait tout : `POST /api/v1/dev/fake-messag
 ```powershell
 poetry install --with ml,dev --no-root
 $env:MLFLOW_TRACKING_URI="http://localhost:5000"     # MLflow du profil mlops
+$env:PYTHONUTF8="1"                                # sortie UTF-8 des processus DVC et MLflow sous Windows
 
 poetry run python -m ml.data          # (re)génère data/messages.csv, identique à chaque fois
 poetry run dvc repro                  # validate (Pandera) → prepare → train (MLflow) → evaluate
@@ -165,6 +193,8 @@ WhatsApp, Facebook, Instagram, LinkedIn (affichés « Action requise »), Outloo
 L'écran Candidats est une démonstration sur données fictives (hors périmètre).
 
 ## Frontend en développement
+
+La direction visuelle reprend le [prototype Social Inbox](https://github.com/adamaghzad/Social-Inbox-).
 
 ```powershell
 cd frontend

@@ -1,8 +1,7 @@
 """Store an incoming message once, then start the async pipeline.
 
-Order matters: the message is committed to PostgreSQL *before* the Celery task
-is queued, so a crash between the two steps never loses a message (the worker
-can always re-read it).
+The message and its pending dispatch are committed together. The poller retries
+pending work when the broker or process fails between saving and queuing.
 """
 
 from collections.abc import Callable
@@ -12,7 +11,23 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from channel.adapters import Incoming
-from channel.models import Message
+from channel.models import Message, PendingDispatch
+
+
+def dispatch_pending(db: Session, msg: Message, dispatch, publish) -> None:
+    pending = db.get(PendingDispatch, msg.id, with_for_update=True)
+    if pending is None:
+        return
+    dispatch(msg.id)
+    db.delete(pending)
+    db.commit()
+    publish("message.new", {"id": msg.id, "channel": msg.channel, "contactName": msg.contact_name})
+
+
+def retry_pending(db: Session, dispatch, publish) -> None:
+    messages = db.scalars(select(Message).join(PendingDispatch).order_by(Message.received_at).limit(50)).all()
+    for msg in messages:
+        dispatch_pending(db, msg, dispatch, publish)
 
 
 def ingest(
@@ -22,10 +37,10 @@ def ingest(
     publish: Callable[[str, dict], None],
 ) -> tuple[Message, bool]:
     """Return (message, created). created=False when it was already stored."""
-    existing = db.scalar(
-        select(Message).where(Message.channel == item.channel, Message.external_id == item.external_id)
-    )
+    lookup = select(Message).where(Message.channel == item.channel, Message.external_id == item.external_id)
+    existing = db.scalar(lookup)
     if existing:
+        dispatch_pending(db, existing, dispatch, publish)
         return existing, False
 
     msg = Message(
@@ -41,13 +56,16 @@ def ingest(
     )
     db.add(msg)
     try:
+        db.flush()
+        db.add(PendingDispatch(message_id=msg.id))
         db.commit()
     except IntegrityError:  # two pollers raced on the same message
         db.rollback()
-        return db.scalar(
-            select(Message).where(Message.channel == item.channel, Message.external_id == item.external_id)
-        ), False
+        existing = db.scalar(lookup)
+        if existing is None:
+            raise
+        dispatch_pending(db, existing, dispatch, publish)
+        return existing, False
 
-    publish("message.new", {"id": msg.id, "channel": msg.channel, "contactName": msg.contact_name})
-    dispatch(msg.id)  # -> Celery: workflow.process_message
+    dispatch_pending(db, msg, dispatch, publish)
     return msg, True

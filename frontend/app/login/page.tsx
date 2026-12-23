@@ -7,7 +7,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useApp } from "@/components/providers";
-import { Logo } from "@/components/Shell";
+import { Brand } from "@/components/Shell";
 import { Spinner } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { finishLogin, KeycloakConfig, startLogin } from "@/lib/oidc";
@@ -17,13 +17,14 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [kc, setKc] = useState<KeycloakConfig | null>(null);
   const [returning, setReturning] = useState(false);
 
   useEffect(() => {
-    if (ready && user && !returning) router.replace("/");
+    if (ready && user && !returning) router.replace("/inbox/");
   }, [ready, user, router, returning]);
 
   // Keycloak config, and the redirect back from Keycloak (?code=...&state=...)
@@ -37,7 +38,7 @@ export default function LoginPage() {
         setReturning(true);
         try {
           await loginWithToken(await finishLogin(keycloak, code, state));
-          router.replace("/");
+          router.replace("/inbox/");
         } catch {
           setError("Connexion Keycloak impossible : réessayez.");
           window.history.replaceState(null, "", "/login/");
@@ -52,7 +53,7 @@ export default function LoginPage() {
     setError("");
     try {
       await login(mail, pass);
-      router.replace("/");
+      router.replace("/inbox/");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -60,48 +61,63 @@ export default function LoginPage() {
     }
   }
 
-  if (returning) {
-    return <div className="login"><div className="card"><Spinner /> Connexion via Keycloak…</div></div>;
-  }
-
   return (
     <div className="login">
-      <div className="card">
-        <div className="brand" style={{ color: "var(--text)", padding: "0 0 6px" }}>
-          <div className="brand-mark"><Logo /></div> Social Inbox
+      <aside className="login-brand">
+        <Brand />
+        <div className="login-intro">
+          <p>Vos conversations clients <strong>au même endroit.</strong></p>
+          <ul>
+            <li>Messages triés par risque et priorité</li>
+            <li>Brouillons rédigés par une IA locale</li>
+            <li>Validation humaine avant chaque envoi</li>
+          </ul>
         </div>
-        <div className="muted">Boîte de réception unifiée, triée par IA, validée par un humain.</div>
-
-        {kc && (
-          <>
-            <button className="btn primary" style={{ width: "100%", marginTop: 18 }} id="keycloak" onClick={() => startLogin(kc)}>
-              Se connecter avec Keycloak
-            </button>
-            <div className="muted small" style={{ marginTop: 6 }}>OAuth2 · OpenID Connect · PKCE</div>
-            <div className="muted small" style={{ textAlign: "center", margin: "14px 0 -6px" }}>ou avec un compte local</div>
-          </>
-        )}
-
-        <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
-          <label className="field">Email
-            <input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />
-          </label>
-          <label className="field">Mot de passe
-            <input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-          </label>
-          <div className="error">{error}</div>
-          <button className={`btn ${kc ? "" : "primary"}`} type="submit" disabled={busy}>Se connecter</button>
-        </form>
-        <div className="demo-accounts">
-          Comptes de démonstration :<br /><br />
-          {(["admin", "agent"] as const).map((who) => (
-            <button key={who} className="btn sm" data-demo={who} disabled={busy}
-              onClick={() => { setEmail(`${who}@social-inbox.local`); setPassword(`${who}123`); submit(`${who}@social-inbox.local`, `${who}123`); }}>
-              {who === "admin" ? "Admin" : "Agent"}
-            </button>
-          ))}
+      </aside>
+      <main className="login-main">
+        <div className="login-card">
+          <div className="login-mobile-brand"><Brand /></div>
+          <h1>Connexion</h1>
+          <p className="muted">Accédez à la boîte de validation de votre équipe.</p>
+          {returning ? <p role="status"><Spinner /> Connexion via Keycloak…</p> : (
+            <>
+              <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+                <label className="field" htmlFor="login-email">Adresse e-mail</label>
+                <input id="login-email" type="email" required autoComplete="username" value={email}
+                  onChange={(e) => setEmail(e.target.value)} />
+                <label className="field" htmlFor="login-password">Mot de passe</label>
+                <div className="password-field">
+                  <input id="login-password" type={showPassword ? "text" : "password"} required
+                    autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                  <button type="button" className="btn sm" onClick={() => setShowPassword(!showPassword)}>
+                    {showPassword ? "Masquer" : "Afficher"}
+                  </button>
+                </div>
+                {error && <p className="error" role="alert">{error}</p>}
+                <button className="btn primary" type="submit" disabled={busy}>
+                  {busy ? "Connexion…" : "Se connecter"}
+                </button>
+              </form>
+              {kc && (
+                <button className="btn login-sso" id="keycloak" onClick={() => startLogin(kc)}>
+                  Se connecter avec Keycloak
+                </button>
+              )}
+              <div className="demo-accounts">
+                <span>Comptes de démonstration</span>
+                <div className="row">
+                  {(["admin", "agent"] as const).map((who) => (
+                    <button key={who} className="btn sm" data-demo={who} disabled={busy}
+                      onClick={() => submit(`${who}@social-inbox.local`, `${who}123`)}>
+                      {who === "admin" ? "Admin" : "Agent"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
         </div>
-      </div>
+      </main>
     </div>
   );
 }

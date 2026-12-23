@@ -79,7 +79,8 @@ def test_inbox_list_matches_the_contract(stack):
     # F-09: the riskier message comes first
     assert body["items"][0]["risk"]["level"] in ("high", "critical")
     counters = stack.api("GET", "/counters").json()
-    assert counters["toValidate"] == 2 and counters["channelsOnline"] == 2
+    assert counters["toValidate"] == 2
+    assert counters["channelsOnline"] == 0  # the fake adapters do not represent connected accounts
 
 
 # ---------------------------------------------------------------------- scenario 2

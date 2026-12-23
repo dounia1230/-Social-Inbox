@@ -33,7 +33,7 @@ google-auth-oauthlib = "^1.2"
 
 [tool.poetry.group.ml.dependencies]
 # Training, data versioning and monitoring (outside the services' images)
-pandas = ">=2.2"
+pandas = ">=2.2,<3"  # Evidently 0.7 still imports internals removed in pandas 3.
 pandera = ">=0.22"
 mlflow = ">=3.1"
 dvc = ">=3.50"

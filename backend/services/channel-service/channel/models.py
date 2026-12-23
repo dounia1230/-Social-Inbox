@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, datetime
 
 from common.db import make_base
-from sqlalchemy import JSON, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 SCHEMA = "channel"
@@ -41,6 +41,12 @@ class Message(Base):
     text: Mapped[str] = mapped_column(Text)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     raw: Mapped[dict] = mapped_column(JSON, default=dict)  # what the channel needs to reply
+
+
+class PendingDispatch(Base):
+    __tablename__ = "pending_dispatch"
+
+    message_id: Mapped[str] = mapped_column(ForeignKey("channel.messages.id"), primary_key=True)
 
 
 class Outbox(Base):

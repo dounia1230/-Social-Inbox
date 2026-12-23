@@ -90,17 +90,20 @@ class GmailAdapter:
     """Gmail API polling. Run `python -m channel.gmail_auth` once to create the token."""
 
     channel = "email"
+    import_label = "SocialInboxImported"
 
-    def __init__(self, token_path: str):
-        # Imported here so the tests and the other services don't need Google libs.
+    def __init__(self, token_path: str, query: str = "in:inbox is:unread"):
         from google.oauth2.credentials import Credentials
         from googleapiclient.discovery import build
 
         creds = Credentials.from_authorized_user_file(token_path)
         self.api = build("gmail", "v1", credentials=creds, cache_discovery=False)
+        self.query = query
+        self.import_label_id: str | None = None
 
     def fetch(self, _cursor=None) -> tuple[list[Incoming], None]:
-        res = self.api.users().messages().list(userId="me", q="in:inbox is:unread", maxResults=20)
+        query = f"{self.query} -label:{self.import_label}".strip()
+        res = self.api.users().messages().list(userId="me", q=query, maxResults=20)
         items = []
         for ref in res.execute().get("messages", []):
             full = self.api.users().messages().get(userId="me", id=ref["id"], format="full").execute()
@@ -123,11 +126,27 @@ class GmailAdapter:
                     },
                 )
             )
-            # Mark as read so the next poll doesn't fetch it again.
-            self.api.users().messages().modify(
-                userId="me", id=full["id"], body={"removeLabelIds": ["UNREAD"]}
-            ).execute()
         return items, None
+
+    def acknowledge(self, message_id: str) -> None:
+        """Exclude a queued message from the next poll without changing its read status."""
+        if self.import_label_id is None:
+            labels = self.api.users().labels()
+            existing = next(
+                (label for label in labels.list(userId="me").execute().get("labels", [])
+                 if label["name"] == self.import_label),
+                None,
+            )
+            if existing is None:
+                existing = labels.create(userId="me", body={"name": self.import_label}).execute()
+            self.import_label_id = existing["id"]
+        try:
+            self.api.users().messages().modify(
+                userId="me", id=message_id, body={"addLabelIds": [self.import_label_id]}
+            ).execute()
+        except Exception:
+            self.import_label_id = None  # the label may have been removed in Gmail
+            raise
 
     def send(self, raw: dict, text: str, subject: str = "") -> None:
         mime = MIMEText(text, "plain", "utf-8")
@@ -142,8 +161,8 @@ class GmailAdapter:
         }
         self.api.users().messages().send(userId="me", body=body).execute()
 
-    def test(self) -> None:
-        self.api.users().getProfile(userId="me").execute()
+    def test(self) -> str:
+        return self.api.users().getProfile(userId="me").execute()["emailAddress"]
 
 
 def _gmail_body(payload: dict) -> str:
@@ -179,7 +198,7 @@ def build_adapters(settings: Settings) -> dict[str, object]:
         adapters["telegram"] = TelegramAdapter(settings.telegram_bot_token)
     if Path(settings.gmail_token_path).exists():
         try:
-            adapters["email"] = GmailAdapter(settings.gmail_token_path)
+            adapters["email"] = GmailAdapter(settings.gmail_token_path, settings.gmail_query)
         except Exception:  # bad token: show "action_required" instead of crashing
             pass
     if settings.fake_channel_enabled:

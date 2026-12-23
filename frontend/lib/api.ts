@@ -99,9 +99,10 @@ export interface RiskStats {
 }
 export interface ChannelInfo {
   id: string; type: Channel; provider: string;
-  status: "connected" | "action_required" | "disconnected";
+  status: "connected" | "action_required" | "disconnected" | "demo";
   account: string; lastMessageAt: string | null; details: string[];
 }
+export interface ChannelTest { ok: boolean; latencyMs: number; account?: string | null }
 export interface Member { id: string; name: string; email: string; role: Role; canValidate: string }
 
 // ---------------------------------------------------------------- token
@@ -211,7 +212,7 @@ export const api = {
   // Statistics, channels, team
   stats: (days = 7) => get<Stats>("/stats", { days }),
   channels: () => get<ChannelInfo[]>("/channels"),
-  testChannel: (id: string) => send<{ ok: boolean; latencyMs: number }>("POST", `/channels/${id}/test`),
+  testChannel: (id: string) => send<ChannelTest>("POST", `/channels/${id}/test`),
   team: () => get<Member[]>("/team"),
   invite: (m: { name: string; email: string; role: Role }) =>
     send<Member & { temporaryPassword: string }>("POST", "/team/invite", m),
