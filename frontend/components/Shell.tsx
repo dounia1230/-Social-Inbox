@@ -9,7 +9,7 @@ import { useApp } from "./providers";
 import { Simulator } from "./Simulator";
 import { Loading } from "./ui";
 
-const NAV: { href: string; label: string; count?: "inbox" | "toValidate" | "spam"; section?: string }[] = [
+const NAV: { href: string; label: string; count?: "inbox" | "toValidate" | "spam"; section?: string; adminOnly?: boolean }[] = [
   { href: "/", label: "Accueil" },
   { href: "/inbox/", label: "Boîte de réception", count: "inbox" },
   { href: "/inbox/?filter=to_validate", label: "À valider", count: "toValidate" },
@@ -18,7 +18,7 @@ const NAV: { href: string; label: string; count?: "inbox" | "toValidate" | "spam
   { href: "/risk/", label: "Risque et politiques" },
   { href: "/categories/", label: "Catégories" },
   { href: "/reclassement/", label: "Reclassement" },
-  { href: "/candidats/", label: "Candidats" },
+  { href: "/candidats/", label: "Candidats", adminOnly: true },
   { href: "/channels/", label: "Canaux et équipe", section: "Configuration" },
 ];
 
@@ -47,7 +47,7 @@ export function Shell({ title, sub, children, actions, workspace }: {
           {live ? "Temps réel actif" : "Actualisation toutes les 5 s"}
         </div>
         <Suspense fallback={<nav className="nav" />}>
-          <Nav counters={counters} />
+          <Nav counters={counters} isAdmin={user.role === "admin"} />
         </Suspense>
         <div className="side-foot">
           <div className="rail-user">
@@ -93,7 +93,7 @@ export function Shell({ title, sub, children, actions, workspace }: {
   );
 }
 
-function Nav({ counters }: { counters: Record<"inbox" | "toValidate" | "spam", number> }) {
+function Nav({ counters, isAdmin }: { counters: Record<"inbox" | "toValidate" | "spam", number>; isAdmin: boolean }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const isActive = (href: string) => {
@@ -104,7 +104,7 @@ function Nav({ counters }: { counters: Record<"inbox" | "toValidate" | "spam", n
   };
   return (
     <nav className="nav" aria-label="Navigation principale">
-      {NAV.map((item) => (
+      {NAV.filter((item) => !item.adminOnly || isAdmin).map((item) => (
         <div key={item.href}>
           {item.section && <div className="nav-section">{item.section}</div>}
           <Link href={item.href} className={isActive(item.href) ? "active" : ""}

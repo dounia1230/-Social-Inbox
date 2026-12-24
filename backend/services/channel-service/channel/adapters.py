@@ -6,6 +6,7 @@ Each adapter returns `Incoming` objects; ingest.py stores them. Adding a channel
 
 import base64
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.mime.text import MIMEText
@@ -14,6 +15,14 @@ from pathlib import Path
 
 import httpx
 from common.config import Settings
+
+
+@dataclass(frozen=True)
+class IncomingPDF:
+    part_id: str
+    provider_id: str | None
+    filename: str
+    size: int
 
 
 @dataclass
@@ -27,6 +36,7 @@ class Incoming:
     subject: str = ""
     received_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     raw: dict = field(default_factory=dict)
+    attachments: list[IncomingPDF] = field(default_factory=list)
 
 
 class SendError(Exception):
@@ -107,7 +117,8 @@ class GmailAdapter:
         items = []
         for ref in res.execute().get("messages", []):
             full = self.api.users().messages().get(userId="me", id=ref["id"], format="full").execute()
-            headers = {h["name"].lower(): h["value"] for h in full["payload"].get("headers", [])}
+            payload = full["payload"]
+            headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
             name, address = parseaddr(headers.get("from", ""))
             items.append(
                 Incoming(
@@ -117,16 +128,32 @@ class GmailAdapter:
                     contact_name=name or address,
                     handle=address,
                     subject=headers.get("subject", ""),
-                    text=_gmail_body(full["payload"]) or full.get("snippet", ""),
+                    text=_gmail_body(payload) or full.get("snippet", ""),
                     received_at=datetime.fromtimestamp(int(full["internalDate"]) / 1000, UTC),
                     raw={
                         "thread_id": full["threadId"],
                         "message_id_header": headers.get("message-id", ""),
                         "from": address,
                     },
+                    attachments=[
+                        IncomingPDF(part_id, part["body"].get("attachmentId"), _pdf_name(part), part["body"]["size"])
+                        for part_id, part in _gmail_pdf_parts(payload)
+                    ],
                 )
             )
         return items, None
+
+    def fetch_pdf(self, message_id: str, part_id: str, provider_id: str | None, size_limit: int) -> bytes:
+        messages = self.api.users().messages()
+        if provider_id:
+            body = messages.attachments().get(userId="me", messageId=message_id, id=provider_id).execute()
+        else:
+            payload = messages.get(userId="me", id=message_id, format="full").execute()["payload"]
+            body = next((part["body"] for key, part in _gmail_pdf_parts(payload) if key == part_id), {})
+        encoded = body.get("data", "")
+        if len(encoded) > ((size_limit + 2) // 3) * 4:
+            raise ValueError("PDF too large")
+        return base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
 
     def acknowledge(self, message_id: str) -> None:
         """Exclude a queued message from the next poll without changing its read status."""
@@ -174,6 +201,21 @@ def _gmail_body(payload: dict) -> str:
         if text:
             return text
     return ""
+
+
+def _gmail_pdf_parts(payload: dict, path: str = "") -> Iterator[tuple[str, dict]]:
+    filename = payload.get("filename", "")
+    if payload.get("body", {}).get("size", 0) and (
+        payload.get("mimeType") == "application/pdf" or filename.lower().endswith(".pdf")
+    ):
+        yield payload.get("partId", path), payload
+    for index, part in enumerate(payload.get("parts", [])):
+        yield from _gmail_pdf_parts(part, f"{path}.{index}")
+
+
+def _pdf_name(part: dict) -> str:
+    name = part.get("filename", "").replace("\\", "/").rsplit("/", 1)[-1]
+    return "".join(c for c in name if c.isprintable())[:255] or "document.pdf"
 
 
 # --------------------------------------------------------------------------- Fake

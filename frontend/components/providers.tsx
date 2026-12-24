@@ -93,6 +93,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener("message.new", bump("message.new"));
     es.addEventListener("message.analyzed", bump("message.analyzed"));
     es.addEventListener("message.sent", bump("message.sent"));
+    es.addEventListener("attachment.updated", bump("attachment.updated"));
     es.onerror = () => {
       es.close();
       setLive(false);

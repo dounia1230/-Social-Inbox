@@ -7,7 +7,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useApp } from "@/components/providers";
 import { Shell } from "@/components/Shell";
 import { ChannelBadge, Loading, Meter, RiskPill, Spinner } from "@/components/ui";
-import { api, ApiError, ConversationEntry, errorMessage, MessageDetail, MessageItem } from "@/lib/api";
+import { api, ApiError, ConversationEntry, downloadPdf, errorMessage, MessageDetail, MessageItem, PdfAttachment } from "@/lib/api";
 import { ago, CATEGORY_LABEL, CHANNEL, dateTime, STATUS, VERDICT } from "@/lib/format";
 
 const FILTERS: [string, string][] = [["", "Tous"], ["to_validate", "À valider"], ["high_risk", "Risque élevé"], ["critical", "Critique"]];
@@ -108,6 +108,7 @@ function Inbox() {
                 <ChannelBadge channel={m.channel} />
                 <RiskPill level={m.risk.level} />
                 <span className="pill">{m.category.label}</span>
+                {m.attachmentsCount > 0 && <span className="pill">{m.attachmentsCount} PDF</span>}
                 <span className="status">{m.status === "analyzing" && <><Spinner /> </>}{STATUS[m.status]}</span>
               </span>
             </button>
@@ -224,6 +225,8 @@ function Detail({ id, onChanged, onDirty }: { id: string; onChanged: () => void;
           </div>
           {d.subject && <div><strong>Objet :</strong> {d.subject}</div>}
           <div className="msg">{d.text}</div>
+          {d.attachmentsUnavailable && <div className="muted small">Pièces jointes temporairement indisponibles.</div>}
+          {d.attachments.length > 0 && <Attachments files={d.attachments} onChanged={load} />}
           <div className="row">
             <span className="pill">{STATUS[d.status]}</span>
             <span className="muted small">Langue : {d.language}</span>
@@ -361,5 +364,59 @@ function Detail({ id, onChanged, onDirty }: { id: string; onChanged: () => void;
         <div className="muted small">Catégorie actuelle : {CATEGORY_LABEL[a.category.id] ?? a.category.id} · corrigeable dans l'écran Reclassement.</div>
       </aside>
     </div>
+  );
+}
+
+const PDF_STATUS: Record<PdfAttachment["status"], string> = {
+  pending: "Analyse en attente", ready: "Analyse terminée", blocked: "Fichier bloqué",
+  too_large: "Plus de 10 Mo", invalid: "PDF invalide", unreadable: "PDF illisible ou protégé",
+  unavailable: "Fichier indisponible dans Gmail",
+};
+
+function Attachments({ files, onChanged }: { files: PdfAttachment[]; onChanged: () => Promise<void> }) {
+  const { toast } = useApp();
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function act(file: PdfAttachment, confirm: boolean) {
+    setBusy(file.id);
+    try {
+      if (confirm) {
+        await api.reviewCandidate(file.id, "confirmed");
+        await onChanged();
+        toast("CV ajouté aux candidats", "ok");
+      } else {
+        await downloadPdf(file);
+      }
+    } catch (error) {
+      toast(errorMessage(error), "err");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section aria-label="Pièces jointes" className="stack">
+      <h2 style={{ margin: 0 }}>Pièces jointes</h2>
+      {files.map((file) => (
+        <div key={file.id} className="row">
+          <div style={{ flex: "1 1 130px" }}>
+            <strong>{file.filename}</strong>
+            <div className="muted small">{PDF_STATUS[file.status]}</div>
+          </div>
+          {file.candidateStatus === "suggested" && <span className="pill warn">CV possible</span>}
+          {file.candidateStatus === "confirmed" && <span className="pill ok">CV confirmé</span>}
+          {file.status === "ready" && (
+            <>
+              <button className="btn sm" disabled={busy !== null} onClick={() => void act(file, false)}>Télécharger</button>
+              {file.candidateStatus !== "confirmed" && (
+                <button className="btn sm" disabled={busy !== null} onClick={() => void act(file, true)}>
+                  Ajouter aux candidats
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      ))}
+    </section>
   );
 }

@@ -10,13 +10,14 @@ The gateway does three things here and nothing more:
 import asyncio
 import json
 import secrets
+from uuid import UUID
 
 import httpx
 from common.events import EVENTS_CHANNEL
 from common.roles import CAN_VALIDATE_LABEL, Role
 from common.security import InvalidToken, hash_password
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -28,15 +29,15 @@ router = APIRouter(dependencies=[Depends(get_current_user)])
 admin = require_role(Role.ADMIN)
 
 
-def call(
+def service_response(
     request: Request,
     service: str,
     method: str,
     path: str,
     user: User | None = None,
     params: dict | None = None,
-    body: dict | None = None,
-):
+    body: dict | list[str] | None = None,
+) -> httpx.Response:
     client: httpx.Client = request.app.state.services[service]
     headers = {"X-User-Id": user.id, "X-User-Role": user.role, "X-User-Name": user.name} if user else {}
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
@@ -50,7 +51,19 @@ def call(
         except ValueError:
             detail = "error"
         raise HTTPException(r.status_code, detail)
-    return r.json()
+    return r
+
+
+def call(
+    request: Request,
+    service: str,
+    method: str,
+    path: str,
+    user: User | None = None,
+    params: dict | None = None,
+    body: dict | None = None,
+):
+    return service_response(request, service, method, path, user, params, body).json()
 
 
 # ============================================================================ menu + inbox
@@ -67,20 +80,36 @@ def counters(request: Request):
 
 @router.get("/messages", tags=["inbox"])
 def list_messages(
-    request: Request, filter: str = "", category: str = "", q: str = "", page: int = 1, pageSize: int = 20
+    request: Request, filter: str = "", category: str = "", q: str = "", page: int = 1, pageSize: int = 20,
+    user: User = Depends(get_current_user),
 ):
-    return call(
+    result = call(
         request,
         "workflow",
         "GET",
         "/internal/messages",
         params={"filter": filter, "category": category, "q": q, "page": page, "pageSize": pageSize},
     )
+    email_ids = [item["id"] for item in result["items"] if item["channel"] == "email"]
+    if user.role == Role.ADMIN and email_ids:
+        try:
+            counts = service_response(request, "channel", "POST", "/internal/attachment-counts", body=email_ids).json()
+        except HTTPException:
+            return result
+        for item in result["items"]:
+            item["attachmentsCount"] = counts.get(item["id"], 0)
+    return result
 
 
 @router.get("/messages/{message_id}", tags=["inbox"])
 def message_detail(message_id: str, request: Request, user: User = Depends(get_current_user)):
-    return call(request, "workflow", "GET", f"/internal/messages/{message_id}", user)
+    message = call(request, "workflow", "GET", f"/internal/messages/{message_id}", user)
+    if user.role == Role.ADMIN and message["channel"] == "email":
+        try:
+            message["attachments"] = call(request, "channel", "GET", f"/internal/messages/{message_id}/attachments")
+        except HTTPException:
+            message["attachmentsUnavailable"] = True
+    return message
 
 
 @router.put("/drafts/{draft_id}", tags=["validation"])
@@ -164,9 +193,26 @@ def change_category(
     return call(request, "workflow", "POST", f"/internal/messages/{message_id}/category", user, body=body)
 
 
-@router.get("/attachments/{attachment_id}/download", tags=["inbox"])
-def download_attachment(attachment_id: str):
-    raise HTTPException(404, "not_found")  # attachment-service: not in the 30 December scope
+@router.get("/attachments/{attachment_id}/download", tags=["inbox"], dependencies=[Depends(admin)])
+def download_attachment(attachment_id: UUID, request: Request):
+    path = f"/internal/attachments/{attachment_id.hex}/download"
+    upstream = service_response(request, "channel", "GET", path)
+    return Response(
+        upstream.content, media_type="application/pdf",
+        headers={name: upstream.headers[name] for name in (
+            "Content-Disposition", "X-Content-Type-Options", "Cache-Control"
+        )},
+    )
+
+
+@router.get("/candidates", tags=["candidates"], dependencies=[Depends(admin)])
+def candidates(request: Request):
+    return call(request, "channel", "GET", "/internal/candidates")
+
+
+@router.put("/attachments/{attachment_id}/candidate", tags=["candidates"], dependencies=[Depends(admin)])
+def review_candidate(attachment_id: UUID, request: Request, body: dict = Body(...)):
+    return call(request, "channel", "PUT", f"/internal/attachments/{attachment_id.hex}/candidate", body=body)
 
 
 @router.get("/categories", tags=["inbox"])

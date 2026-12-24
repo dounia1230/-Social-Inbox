@@ -127,6 +127,19 @@ essai aux messages portant le libellé Gmail `social-inbox-test`, renseigner
 L'interface, l'API et PostgreSQL écoutent sur le loopback par défaut (`APP_BIND_IP=127.0.0.1`).
 Si le port 8000 est occupé, `APP_API_PORT` change le port publié de l'API sans changer l'adresse de l'interface.
 
+#### PDF et CV reçus par Gmail
+
+Les nouveaux emails Gmail conservent leurs fichiers PDF (jusqu'à 10 Mio). Le service local ClamAV doit
+terminer l'analyse avant que le téléchargement soit disponible. Un PDF sans texte extractible reste
+consultable si l'analyse a réussi. Les fichiers protégés ou illisibles sont signalés dans le message.
+
+Seul un administrateur peut consulter les PDF et accéder à **Candidats**. Le type de document est
+suggéré à partir du nom, de l'objet et du texte disponible. La confirmation ou l'ajout manuel se fait
+depuis **Candidats** ou depuis la pièce jointe dans l'email. Aucun score de recrutement n'est généré.
+
+Pour récupérer les PDF d'un email déjà importé, retirer son libellé Gmail `SocialInboxImported`
+et s'assurer qu'il correspond à `GMAIL_QUERY`. Le même email ne crée pas de doublon.
+
 Sans compte externe, le **faux canal** fait tout : `POST /api/v1/dev/fake-message` (admin).
 
 ## Chaîne ML (sur ton PC)
@@ -188,9 +201,8 @@ poetry run ruff check .
 
 ## Hors périmètre du 30 décembre
 
-WhatsApp, Facebook, Instagram, LinkedIn (affichés « Action requise »), Outlook, pièces jointes
-(attachment-service : MinIO + ClamAV), écrans Catégories / Reclassement / Candidats (données fictives).
-L'écran Candidats est une démonstration sur données fictives (hors périmètre).
+WhatsApp, Facebook, Instagram, LinkedIn (affichés « Action requise »), Outlook, OCR et prise en charge
+des pièces jointes autres que les PDF Gmail.
 
 ## Frontend en développement
 

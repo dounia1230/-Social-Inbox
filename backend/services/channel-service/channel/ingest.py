@@ -10,8 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from channel.adapters import Incoming
-from channel.models import Message, PendingDispatch
+from channel.adapters import Incoming, IncomingPDF
+from channel.models import Attachment, Message, PendingDispatch
 
 
 def dispatch_pending(db: Session, msg: Message, dispatch, publish) -> None:
@@ -30,6 +30,20 @@ def retry_pending(db: Session, dispatch, publish) -> None:
         dispatch_pending(db, msg, dispatch, publish)
 
 
+def store_pdfs(db: Session, message_id: str, attachments: list[IncomingPDF]) -> None:
+    if not attachments:
+        return
+    known = set(db.scalars(select(Attachment.part_id).where(Attachment.message_id == message_id)))
+    db.add_all(
+        Attachment(
+            message_id=message_id, part_id=pdf.part_id, provider_id=pdf.provider_id,
+            filename=pdf.filename, size=pdf.size,
+        )
+        for pdf in attachments
+        if pdf.part_id not in known
+    )
+
+
 def ingest(
     db: Session,
     item: Incoming,
@@ -37,9 +51,14 @@ def ingest(
     publish: Callable[[str, dict], None],
 ) -> tuple[Message, bool]:
     """Return (message, created). created=False when it was already stored."""
-    lookup = select(Message).where(Message.channel == item.channel, Message.external_id == item.external_id)
+    lookup = (
+        select(Message).where(Message.channel == item.channel, Message.external_id == item.external_id)
+        .with_for_update()
+    )
     existing = db.scalar(lookup)
     if existing:
+        store_pdfs(db, existing.id, item.attachments)
+        db.commit()
         dispatch_pending(db, existing, dispatch, publish)
         return existing, False
 
@@ -58,12 +77,15 @@ def ingest(
     try:
         db.flush()
         db.add(PendingDispatch(message_id=msg.id))
+        store_pdfs(db, msg.id, item.attachments)
         db.commit()
     except IntegrityError:  # two pollers raced on the same message
         db.rollback()
         existing = db.scalar(lookup)
         if existing is None:
             raise
+        store_pdfs(db, existing.id, item.attachments)
+        db.commit()
         dispatch_pending(db, existing, dispatch, publish)
         return existing, False
 

@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     gmail_account: str = ""
     gmail_query: str = "in:inbox is:unread"
     poll_interval_seconds: int = 10
+    clamav_host: str = "clamav"
+    clamav_port: int = 3310
     # Fake channel: inject test messages without any external account.
     fake_channel_enabled: bool = True
 

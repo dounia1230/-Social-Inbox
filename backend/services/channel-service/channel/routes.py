@@ -4,16 +4,19 @@ import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
+from urllib.parse import quote
 
 from common.schemas import CamelModel
 from common.service import get_db, require_internal_key
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from channel.adapters import FakeAdapter, GmailAdapter, Incoming
 from channel.ingest import ingest
-from channel.models import Message, Outbox
+from channel.models import Attachment, Message, Outbox
 
 router = APIRouter(prefix="/internal", dependencies=[Depends(require_internal_key)])
 
@@ -49,12 +52,87 @@ class FakeIncoming(CamelModel):
     conversation_id: str | None = None
 
 
+class AttachmentInfo(CamelModel):
+    id: str
+    filename: str
+    size: int
+    status: str
+    candidate_status: str
+
+
+class CandidateDecision(CamelModel):
+    status: Literal["confirmed", "dismissed"]
+
+
 @router.get("/messages/{message_id}", response_model=MessageOut)
 def get_message(message_id: str, db: Session = Depends(get_db)):
     msg = db.get(Message, message_id)
     if msg is None:
         raise HTTPException(404, "not_found")
     return MessageOut.model_validate(msg)
+
+
+@router.get("/messages/{message_id}/attachments", response_model=list[AttachmentInfo])
+def message_attachments(message_id: str, db: Session = Depends(get_db)):
+    return db.scalars(select(Attachment).where(Attachment.message_id == message_id).order_by(Attachment.filename)).all()
+
+
+@router.post("/attachment-counts")
+def attachment_counts(message_ids: list[str], db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(Attachment.message_id, func.count()).where(Attachment.message_id.in_(message_ids))
+        .group_by(Attachment.message_id)
+    )
+    return {message_id: count for message_id, count in rows}
+
+
+@router.get("/attachments/{attachment_id}/download")
+def download_attachment(attachment_id: str, db: Session = Depends(get_db)):
+    attachment = db.get(Attachment, attachment_id)
+    if attachment is None or attachment.status != "ready" or attachment.content is None:
+        raise HTTPException(404, "not_found")
+    return Response(
+        attachment.content, media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(attachment.filename, safe='')}",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get("/candidates")
+def candidates(db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(Attachment, Message).join(Message).where(
+            Attachment.status == "ready", Attachment.candidate_status.in_(("suggested", "confirmed"))
+        ).order_by(Message.received_at.desc(), Attachment.id)
+    )
+    return [
+        {
+            **AttachmentInfo.model_validate(attachment).model_dump(by_alias=True),
+            "messageId": message.id,
+            "contactName": message.contact_name,
+            "subject": message.subject,
+            "receivedAt": message.received_at.isoformat(),
+        }
+        for attachment, message in rows
+    ]
+
+
+@router.put("/attachments/{attachment_id}/candidate", response_model=AttachmentInfo)
+def review_candidate(
+    attachment_id: str, body: CandidateDecision, request: Request, db: Session = Depends(get_db)
+):
+    attachment = db.get(Attachment, attachment_id, with_for_update=True)
+    if attachment is None:
+        raise HTTPException(404, "not_found")
+    if attachment.status != "ready":
+        raise HTTPException(409, "invalid_state")
+    attachment.candidate_status = body.status
+    db.commit()
+    request.app.state.publish("attachment.updated", {"messageId": attachment.message_id})
+    return attachment
 
 
 @router.post("/send", response_model=SendResult)

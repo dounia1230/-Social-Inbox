@@ -34,6 +34,23 @@ export interface Draft {
   id: string; version: number; text: string; sources: string[]; commitments: string[]; status?: string;
 }
 
+export type CandidateDecision = "confirmed" | "dismissed";
+
+export interface PdfAttachment {
+  id: string;
+  filename: string;
+  size: number;
+  status: "pending" | "ready" | "blocked" | "too_large" | "invalid" | "unreadable" | "unavailable";
+  candidateStatus: "none" | "suggested" | CandidateDecision;
+}
+
+export interface Candidate extends PdfAttachment {
+  messageId: string;
+  contactName: string;
+  subject: string;
+  receivedAt: string;
+}
+
 export interface MessageDetail {
   id: string;
   channel: Channel;
@@ -44,7 +61,8 @@ export interface MessageDetail {
   language: string;
   status: Status;
   assignedTo: string | null;
-  attachments: unknown[];
+  attachments: PdfAttachment[];
+  attachmentsUnavailable?: boolean;
   analysis: {
     state: "pending" | "done";
     spam: { verdict: SpamVerdict; score: number };
@@ -132,7 +150,7 @@ export function errorMessage(err: unknown): string {
 }
 
 // ---------------------------------------------------------------- fetch
-async function request<T>(path: string, init: RequestInit = {}, query?: Record<string, unknown>): Promise<T> {
+async function requestResponse(path: string, init: RequestInit = {}, query?: Record<string, unknown>): Promise<Response> {
   const base = API_URL.startsWith("http") ? API_URL : window.location.origin + API_URL;
   const url = new URL(base + path);
   Object.entries(query ?? {}).forEach(([k, v]) => {
@@ -151,14 +169,30 @@ async function request<T>(path: string, init: RequestInit = {}, query?: Record<s
     clearToken();
     window.location.href = "/login/"; // correction n°5: expired session -> login
   }
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, typeof body.detail === "string" ? body.detail : "error");
-  return body as T;
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, typeof body.detail === "string" ? body.detail : "error");
+  }
+  return res;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, query?: Record<string, unknown>): Promise<T> {
+  return (await requestResponse(path, init, query)).json().catch(() => ({})) as Promise<T>;
 }
 
 const get = <T>(path: string, query?: Record<string, unknown>) => request<T>(path, {}, query);
 const send = <T>(method: string, path: string, body?: unknown) =>
   request<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+
+export async function downloadPdf(attachment: PdfAttachment) {
+  const res = await requestResponse(`/attachments/${attachment.id}/download`);
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = attachment.filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 // ---------------------------------------------------------------- routes
 export const api = {
@@ -172,6 +206,9 @@ export const api = {
   messages: (q: { filter?: string; category?: string; q?: string; page?: number; pageSize?: number } = {}) =>
     get<Page<MessageItem>>("/messages", q),
   message: (id: string) => get<MessageDetail>(`/messages/${id}`),
+  candidates: () => get<Candidate[]>("/candidates"),
+  reviewCandidate: (id: string, status: CandidateDecision) =>
+    send<PdfAttachment>("PUT", `/attachments/${id}/candidate`, { status }),
   conversation: (id: string) => get<ConversationEntry[]>(`/messages/${id}/conversation`),
   editDraft: (draftId: string, text: string) => send<Draft>("PUT", `/drafts/${draftId}`, { text }),
   regenerate: (messageId: string, instruction = "") =>

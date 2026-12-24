@@ -48,6 +48,11 @@ services:
       timeout: 3s
       retries: 10
 
+  clamav:
+    image: clamav/clamav:1.4
+    volumes: [clamavdata:/var/lib/clamav]
+    restart: unless-stopped
+
   # ------------------------------------------------------------------ interface
   web:  # Next.js frontend (static export) + nginx, proxy /api -> api-gateway
     build: { context: ., dockerfile: frontend/Dockerfile }
@@ -158,3 +163,4 @@ volumes:
   pgdata:
   redisdata:
   mlflowdata:
+  clamavdata:

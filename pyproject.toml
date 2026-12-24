@@ -30,6 +30,7 @@ pgvector = ">=0.3"
 # --- channel-service: Gmail API ---
 google-api-python-client = "^2.140"
 google-auth-oauthlib = "^1.2"
+pypdf = "^7.4"
 
 [tool.poetry.group.ml.dependencies]
 # Training, data versioning and monitoring (outside the services' images)

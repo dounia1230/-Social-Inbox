@@ -8,11 +8,12 @@ local project (a webhook would need HTTPS exposed on the internet).
 import logging
 import time
 
-from common.config import get_settings
+from common.config import Settings, get_settings
 from common.db import create_db_engine, init_db, make_session_factory
 from common.events import make_redis_publisher
 
 from channel.adapters import GmailAdapter, TelegramAdapter, build_adapters
+from channel.attachments import process_pending_pdfs
 from channel.ingest import ingest, retry_pending
 from channel.main import make_dispatcher
 from channel.models import SCHEMA, Base, Cursor
@@ -21,7 +22,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s poller %(message)s")
 log = logging.getLogger("poller")
 
 
-def poll_once(session_factory, adapters, dispatch, publish) -> int:
+def poll_once(session_factory, adapters, dispatch, publish, settings: Settings | None = None) -> int:
     """One round over every real adapter. Returns the number of new messages."""
     created = 0
     with session_factory() as db:
@@ -49,6 +50,8 @@ def poll_once(session_factory, adapters, dispatch, publish) -> int:
                     db.commit()
             except Exception as exc:
                 log.warning("%s poll failed: %s", channel, type(exc).__name__)
+        if isinstance(adapter, GmailAdapter):
+            process_pending_pdfs(session_factory, adapter, settings or get_settings(), publish)
     return created
 
 
@@ -63,7 +66,7 @@ def main() -> None:
     real = [c for c, a in adapters.items() if isinstance(a, TelegramAdapter | GmailAdapter)]
     log.info("polling channels: %s", real or "none (demo mode, use the fake channel)")
     while True:
-        n = poll_once(session_factory, adapters, dispatch, publish)
+        n = poll_once(session_factory, adapters, dispatch, publish, settings)
         if n:
             log.info("%d new message(s)", n)
         # Telegram long polling already waits up to 25 s; Gmail needs a pause.

@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, datetime
 
 from common.db import make_base
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 SCHEMA = "channel"
@@ -47,6 +47,21 @@ class PendingDispatch(Base):
     __tablename__ = "pending_dispatch"
 
     message_id: Mapped[str] = mapped_column(ForeignKey("channel.messages.id"), primary_key=True)
+
+
+class Attachment(Base):
+    __tablename__ = "attachments"
+    __table_args__ = (UniqueConstraint("message_id", "part_id", name="uq_attachment_part"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    message_id: Mapped[str] = mapped_column(ForeignKey("channel.messages.id"), index=True)
+    part_id: Mapped[str] = mapped_column(String(255))
+    provider_id: Mapped[str | None] = mapped_column(Text)
+    filename: Mapped[str] = mapped_column(String(255))
+    size: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    candidate_status: Mapped[str] = mapped_column(String(12), default="none")
+    content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
 
 class Outbox(Base):
