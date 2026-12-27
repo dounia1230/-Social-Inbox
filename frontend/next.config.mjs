@@ -1,14 +1,18 @@
 /**
- * Static export: `npm run build` writes plain HTML/JS to out/, served by nginx
- * (frontend/Dockerfile). nginx forwards /api to the api-gateway, so the app and
- * the API share one origin (no CORS, and the real-time stream works).
- * In development (`npm run dev`), set NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+ * Docker builds export static HTML/JS to out/, served by nginx; nginx forwards
+ * /api to the gateway. Vercel (or SOCIAL_INBOX_SERVER=1) builds the standalone
+ * Next.js API route instead. Set NEXT_PUBLIC_API_URL for the gateway in local dev.
  */
+const hosted = process.env.VERCEL === "1" || process.env.SOCIAL_INBOX_SERVER === "1";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  output: "export",
+  output: hosted ? undefined : "export",
   trailingSlash: true,
+  skipTrailingSlashRedirect: hosted,
   images: { unoptimized: true },
   reactStrictMode: true,
+  env: { NEXT_PUBLIC_SOCIAL_INBOX_SERVER: hosted ? "true" : "false" },
+  ...(hosted ? { experimental: { cpus: 2 } } : {}),
 };
 export default nextConfig;

@@ -127,6 +127,37 @@ essai aux messages portant le libellé Gmail `social-inbox-test`, renseigner
 L'interface, l'API et PostgreSQL écoutent sur le loopback par défaut (`APP_BIND_IP=127.0.0.1`).
 Si le port 8000 est occupé, `APP_API_PORT` change le port publié de l'API sans changer l'adresse de l'interface.
 
+#### Mode autonome sur Vercel
+
+Le dépôt contient également un adaptateur Next.js autonome pour Vercel (`frontend/server/api.ts`).
+Il n’est pas utilisé par l’export statique Docker ; le mode Docker et la gateway Python restent inchangés.
+Dans Vercel, définissez **Root Directory** sur `frontend`, utilisez le preset **Next.js** et laissez
+`npm run build` comme commande de build (configuration incluse dans `frontend/vercel.json`).
+Vercel active automatiquement le mode autonome ; pour le
+lancer localement, utilisez `SOCIAL_INBOX_SERVER=1 npm run dev` depuis `frontend/` (PowerShell :
+`$env:SOCIAL_INBOX_SERVER='1'; npm run dev`). Retirez `NEXT_PUBLIC_API_URL` pour utiliser l’API locale.
+
+Variables côté serveur (ne jamais les committer) :
+
+| Variable | Rôle |
+|---|---|
+| `APP_ADMIN_PASSWORD` | Mot de passe administrateur sécurisé ; requis pour les intégrations réelles |
+| `APP_ADMIN_EMAIL` | Facultatif ; par défaut `admin@social-inbox.local` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Client OAuth Google de type **Application Web** |
+| `GOOGLE_REDIRECT_URI` | URI exacte, par exemple `https://votre-domaine/api/v1/integrations/gmail/callback` |
+| `GMAIL_ACCOUNT` | Adresses autorisées séparées par des virgules, par exemple `first@example.com,second@example.com` ; `GMAIL_ACCOUNTS` est aussi accepté |
+| `INTEGRATION_SECRET` | Facultatif ; clé indépendante de chiffrement des cookies (sinon le secret Google est utilisé) |
+| `GMAIL_QUERY` | Facultatif ; par défaut `in:inbox is:unread` |
+| `TELEGRAM_BOT_TOKEN` | Facultatif ; token du bot Telegram |
+
+Activez l’API Gmail dans Google Cloud et ajoutez l’URI de redirection exacte. Si le consentement est
+en mode test, ajoutez chaque adresse aux utilisateurs de test Google. Sur **Canaux et équipe**,
+connectez chaque compte séparément : les connexions, imports et réponses restent associés à leur
+compte d’origine. Les jetons OAuth sont chiffrés dans des cookies HTTP-only ; l’adaptateur autonome
+conserve l’état de démonstration dans le navigateur et ne remplace pas la base PostgreSQL du mode Docker.
+
+Pour les tests sans appels externes : `npm ci && npm test` depuis `frontend/`.
+
 #### PDF et CV reçus par Gmail
 
 Les nouveaux emails Gmail conservent leurs fichiers PDF (jusqu'à 10 Mio). Le service local ClamAV doit

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useApp } from "@/components/providers";
 import { Shell } from "@/components/Shell";
 import { ChannelBadge, Loading, Spinner } from "@/components/ui";
-import { api, ChannelInfo, ChannelTest, errorMessage, Member, Role } from "@/lib/api";
+import { api, ChannelInfo, ChannelTest, errorMessage, getToken, Member, Role } from "@/lib/api";
 import { ago, ROLE } from "@/lib/format";
 
 const STATUS: Record<ChannelInfo["status"], [string, string]> = {
@@ -59,7 +59,9 @@ export default function ChannelsPage() {
               <ChannelCard key={c.id} channel={c} result={tests[c.id]} isAdmin={isAdmin} onTest={() => test(c.id)} />
             ))}
           </div>
-          {isAdmin && <GmailSetup />}
+          {isAdmin && (process.env.NEXT_PUBLIC_SOCIAL_INBOX_SERVER === 'true'
+            ? <GmailSetup channel={channels.find((channel) => channel.id === 'ch_email')} />
+            : <LocalGmailSetup />)}
           <div className="grid k2">
             <div className="card">
               <h2>Équipe</h2>
@@ -135,7 +137,7 @@ function ChannelCard({ channel, result, isAdmin, onTest }: {
   );
 }
 
-function GmailSetup() {
+function LocalGmailSetup() {
   return (
     <details className="card gmail-setup">
       <summary>Autoriser un compte Gmail</summary>
@@ -148,5 +150,94 @@ function GmailSetup() {
         <li>Exécutez <code>docker compose restart channel-service channel-poller</code>, puis actualisez cette page et testez la connexion.</li>
       </ol>
     </details>
+  );
+}
+
+function GmailSetup({ channel }: { channel?: ChannelInfo }) {
+  const gmailAccounts=channel?.gmailAccounts;
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{text:string;kind:'ok'|'err'}|null>(null);
+  const [origin, setOrigin] = useState('');
+  useEffect(() => {
+    setOrigin(window.location.origin);
+    const params = new URLSearchParams(window.location.search),status=params.get('gmail'),reason=params.get('reason');
+    const errors:Record<string,string>={
+      oauth_denied:'Autorisation Google annulée. Cliquez sur Connecter Gmail puis acceptez les permissions.',
+      oauth_state:'La session Google a expiré ou a été ouverte dans un autre navigateur. Relancez depuis ce même navigateur.',
+      oauth_google:'Google a refusé l’autorisation. Relancez la connexion avec l’une des adresses autorisées.',
+      oauth_account:'Le compte Google choisi n’est pas autorisé. Sélectionnez l’une des adresses configurées puis réessayez.',
+      gmail_client:'Les identifiants Google sont invalides. Vérifiez GOOGLE_CLIENT_ID et GOOGLE_CLIENT_SECRET dans Vercel.',
+      gmail_redirect:'L’URI de redirection ne correspond pas à Google Cloud. Vérifiez l’URI autorisée puis réessayez.',
+      gmail_code:'Le code Google a expiré ou a déjà été utilisé. Cliquez de nouveau sur Connecter Gmail.',
+      gmail_token:'Google a refusé l’échange du code. Relancez la connexion depuis Social Inbox.',
+      gmail_api_disabled:'L’API Gmail est désactivée dans le projet Google Cloud. Activez-la puis cliquez de nouveau sur Connecter Gmail.',
+      gmail_scope:'Les permissions Gmail sont insuffisantes. Reconnectez le compte et autorisez l’accès à Gmail.',
+      gmail_not_authorized:'L’autorisation Gmail a expiré. Reconnectez le compte.',
+      gmail_rate_limit:'Gmail a temporairement limité les requêtes. Réessayez dans quelques minutes.',
+      gmail_api:'Impossible de joindre Gmail. Vérifiez que l’API Gmail est activée puis réessayez.'
+    };
+    if (status === 'connected') setNotice({text:reason==='temporary'?'Gmail est connecté temporairement. Google n’a pas fourni de renouvellement automatique ; reconnectez-vous si la session expire.':'Gmail est connecté. Les nouveaux messages non lus seront synchronisés.',kind:'ok'});
+    if (status === 'error') setNotice({text:errors[reason||'']||'Autorisation Gmail annulée ou invalide. Réessayez avec le compte souhaité.',kind:'err'});
+  }, []);
+  async function connect(account?: string) {
+    setBusy(true); setNotice(null);
+    try {
+      const token = getToken();
+      const res = await fetch('/api/v1/integrations/gmail/start'+(account?'?account='+encodeURIComponent(account):''),{cache:'no-store',credentials:'same-origin',headers:token?{Authorization:`Bearer ${token}`}:{}});
+      const data = await res.json();
+      if (!res.ok) {
+        const message = data.detail === 'secure_admin_required'
+          ? 'Définissez APP_ADMIN_PASSWORD dans Vercel, puis reconnectez-vous avec ce mot de passe.'
+          : data.detail === 'gmail_not_configured'
+            ? 'Ajoutez GOOGLE_CLIENT_ID et GOOGLE_CLIENT_SECRET dans Vercel avant de connecter Gmail.'
+            : data.detail === 'gmail_account_not_allowed'
+              ? 'Cette adresse Gmail n’est pas autorisée dans la configuration.'
+              : 'Impossible de démarrer l’autorisation Gmail.';
+        setNotice({text:message,kind:'err'}); return;
+      }
+      window.location.assign(data.url);
+    } catch { setNotice({text:'Impossible de joindre le serveur. Réessayez.',kind:'err'}); }
+    finally { setBusy(false); }
+  }
+  return (
+    <section className="card stack gmail-setup" id="gmail-setup">
+      <div className="row"><h2 style={{margin:0}}>Connecter Gmail et Telegram</h2><span className="spacer" /><span className="pill accent">Intégrations réelles</span></div>
+      {notice && <div className={`banner ${notice.kind}`} role="status">{notice.text}</div>}
+      <div className="grid k2">
+        <div className="stack">
+          <h3 style={{margin:0}}>Gmail</h3>
+          <p className="muted small">Le compte Gmail connecté à Arena est distinct de l’autorisation du site public. Vous pouvez autoriser plusieurs comptes ici ; connectez chaque adresse séparément.</p>
+          <button className="btn primary" type="button" onClick={() => connect()} disabled={busy}>{busy ? <Spinner /> : 'Connecter Gmail'}</button>
+          {!!gmailAccounts?.configured.length && <div className="stack">
+            {gmailAccounts.configured.map((account) => {
+              const connected=gmailAccounts.connected.includes(account);
+              return <div key={account} className="row"><span className="small">{account}</span><span className="spacer" /><span className={`pill ${connected?'ok':'warn'}`}>{connected?'Connecté':'À connecter'}</span><button className="btn sm" type="button" onClick={() => connect(account)} disabled={busy}>{connected?'Reconnecter':'Connecter ce compte'}</button></div>;
+            })}
+          </div>}
+          <details>
+            <summary>Configuration Google Cloud / Vercel</summary>
+            <ol className="small">
+              <li><a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noreferrer">Activez l’API Gmail</a> et créez un client OAuth de type <strong>Application Web</strong>.</li>
+              <li>Ajoutez cette URI de redirection autorisée : <code>{origin ? `${origin}/api/v1/integrations/gmail/callback` : '/api/v1/integrations/gmail/callback'}</code>.</li>
+              <li>Dans Vercel, ajoutez <code>GOOGLE_CLIENT_ID</code> et <code>GOOGLE_CLIENT_SECRET</code> (secret), puis redéployez.</li>
+              <li>Si le consentement Google est en mode test, ajoutez chaque adresse Gmail aux utilisateurs de test.</li>
+            </ol>
+          </details>
+        </div>
+        <div className="stack">
+          <h3 style={{margin:0}}>Telegram</h3>
+          <p className="muted small">Créez un bot avec <strong>@BotFather</strong> puis ajoutez son token comme variable secrète <code>TELEGRAM_BOT_TOKEN</code> dans Vercel.</p>
+          <p className="muted small">La synchronisation s’effectue pendant l’ouverture de l’application. Le bot ne doit pas avoir de webhook déjà configuré.</p>
+          <details>
+            <summary>Configuration et sécurité</summary>
+            <ol className="small">
+              <li>Ajoutez aussi <code>APP_ADMIN_PASSWORD</code> dans Vercel pour protéger les messages réels.</li>
+              <li>Connectez-vous avec l’adresse administrateur et ce mot de passe ; le bouton Admin de démonstration est alors désactivé.</li>
+              <li>Après le déploiement, utilisez <strong>Tester la connexion</strong> puis envoyez un message au bot.</li>
+            </ol>
+          </details>
+        </div>
+      </div>
+    </section>
   );
 }

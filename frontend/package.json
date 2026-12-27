@@ -3,9 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 3000",
-    "build": "next build",
-    "typecheck": "tsc --noEmit"
+    "dev": "node scripts/prepare.mjs && next dev -p 3000",
+    "build": "node scripts/prepare.mjs && next build",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/modes.test.cjs && node tests/gmail-multi.test.cjs && node tests/gmail.test.cjs && node tests/drafts.test.cjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",

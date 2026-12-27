@@ -72,13 +72,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     api.me().then(setUser).catch(() => clearToken()).finally(() => setReady(true));
   }, []);
 
-  // Real-time stream once logged in; polling every 5 s if it fails
+  // Real-time stream once logged in; hosted polling, with a 5 s gateway fallback
   useEffect(() => {
     if (!user) return;
     refreshCounters();
     const token = getToken();
     if (!token) return;
-    let poll: ReturnType<typeof setInterval> | null = null;
+    const hosted = process.env.NEXT_PUBLIC_SOCIAL_INBOX_SERVER === "true";
+    let poll: ReturnType<typeof setInterval> | null = hosted
+      ? setInterval(() => { setVersion((v) => v + 1); refreshCounters(); }, 15000)
+      : null;
     const es = new EventSource(eventsUrl(token));
     const bump = (event: string) => (e: MessageEvent) => {
       const data = JSON.parse(e.data);
@@ -119,6 +122,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     clearToken();
     setUser(null);
+    if (process.env.NEXT_PUBLIC_SOCIAL_INBOX_SERVER === "true") {
+      await fetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+    }
     // Signed in with Keycloak: also close the Keycloak session (single sign-out)
     try {
       const cfg = (await api.authConfig()).keycloak;

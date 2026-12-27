@@ -1,8 +1,5 @@
 "use client";
-// Two ways in:
-// - "Se connecter avec Keycloak": OAuth2 Authorization Code + PKCE (lib/oidc.ts),
-//   shown when the gateway says Keycloak is enabled (GET /auth/config);
-// - local email + password (JWT HS256), always available for the demo.
+// Keycloak OAuth2 + PKCE, local demo login, and a secure hosted administrator password.
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -21,19 +18,21 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [kc, setKc] = useState<KeycloakConfig | null>(null);
+  const [secureAdmin, setSecureAdmin] = useState<boolean | null>(null);
   const [returning, setReturning] = useState(false);
 
   useEffect(() => {
     if (ready && user && !returning) router.replace("/inbox/");
   }, [ready, user, router, returning]);
 
-  // Keycloak config, and the redirect back from Keycloak (?code=...&state=...)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get("code");
     const state = params.get("state");
-    api.authConfig().then(async ({ keycloak }) => {
+    api.authConfig().then(async (config) => {
+      const keycloak = config.keycloak;
       setKc(keycloak);
+      setSecureAdmin(!!config.secureAdmin);
       if (keycloak && code && state) {
         setReturning(true);
         try {
@@ -45,7 +44,7 @@ export default function LoginPage() {
           setReturning(false);
         }
       }
-    }).catch(() => {});
+    }).catch(() => setSecureAdmin(false));
   }, [loginWithToken, router]);
 
   async function submit(mail = email, pass = password) {
@@ -103,17 +102,20 @@ export default function LoginPage() {
                   Se connecter avec Keycloak
                 </button>
               )}
-              <div className="demo-accounts">
-                <span>Comptes de démonstration</span>
-                <div className="row">
-                  {(["admin", "agent"] as const).map((who) => (
-                    <button key={who} className="btn sm" data-demo={who} disabled={busy}
-                      onClick={() => submit(`${who}@social-inbox.local`, `${who}123`)}>
-                      {who === "admin" ? "Admin" : "Agent"}
-                    </button>
-                  ))}
+              {(process.env.NEXT_PUBLIC_SOCIAL_INBOX_SERVER !== "true" || secureAdmin === false) && (
+                <div className="demo-accounts">
+                  <span>Comptes de démonstration</span>
+                  <div className="row">
+                    {(["admin", "agent"] as const).map((who) => (
+                      <button key={who} className="btn sm" data-demo={who} disabled={busy}
+                        onClick={() => submit(`${who}@social-inbox.local`, `${who}123`)}>
+                        {who === "admin" ? "Admin" : "Agent"}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
+              {secureAdmin === true && <p className="muted small">Connexion administrateur sécurisée : utilisez le mot de passe configuré dans Vercel.</p>}
             </>
           )}
         </div>

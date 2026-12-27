@@ -119,6 +119,7 @@ export interface ChannelInfo {
   id: string; type: Channel; provider: string;
   status: "connected" | "action_required" | "disconnected" | "demo";
   account: string; lastMessageAt: string | null; details: string[];
+  gmailAccounts?: { configured: string[]; connected: string[] };
 }
 export interface ChannelTest { ok: boolean; latencyMs: number; account?: string | null }
 export interface Member { id: string; name: string; email: string; role: Role; canValidate: string }
@@ -199,7 +200,7 @@ export const api = {
   login: (email: string, password: string) =>
     send<{ accessToken: string; user: User }>("POST", "/auth/login", { email, password }),
   me: () => get<User>("/auth/me"),
-  authConfig: () => get<{ keycloak: { url: string; realm: string; clientId: string } | null }>("/auth/config"),
+  authConfig: () => get<{ keycloak: { url: string; realm: string; clientId: string } | null; secureAdmin?: boolean }>("/auth/config"),
   counters: () => get<Counters>("/counters"),
 
   // Inbox + validation
@@ -255,8 +256,10 @@ export const api = {
     send<Member & { temporaryPassword: string }>("POST", "/team/invite", m),
 };
 
-/** Server-Sent Events URL (EventSource can't send headers: the token goes in the URL). */
+/** EventSource cannot send headers: the hosted API uses its session cookie; the gateway uses a query token. */
 export const eventsUrl = (token: string) => {
   const base = API_URL.startsWith("http") ? API_URL : window.location.origin + API_URL;
-  return `${base}/events?token=${encodeURIComponent(token)}`;
+  return process.env.NEXT_PUBLIC_SOCIAL_INBOX_SERVER === "true"
+    ? `${base}/events`
+    : `${base}/events?token=${encodeURIComponent(token)}`;
 };

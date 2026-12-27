@@ -65,8 +65,14 @@ jobs:
       - run: npm ci
       - name: Type check (TypeScript strict)
         run: npm run typecheck
+      - name: Hosted adapter tests (mocked Gmail)
+        run: npm test
       - name: Build (static export)
         run: npm run build
+      - name: Build (Vercel adapter)
+        run: npm run build
+        env:
+          SOCIAL_INBOX_SERVER: "1"
 
   build:
     runs-on: ubuntu-latest
