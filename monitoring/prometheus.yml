@@ -23,3 +23,9 @@ scrape_configs:
         labels: { service: draft-service }
       - targets: ["dashboard-service:8000"]
         labels: { service: dashboard-service }
+
+  - job_name: social-inbox-workflow
+    metrics_path: /business-metrics
+    static_configs:
+      - targets: ["workflow-service:8000"]
+        labels: { service: workflow-service }

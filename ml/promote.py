@@ -20,6 +20,7 @@ import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import joblib
 import mlflow
@@ -29,39 +30,94 @@ from mlflow import MlflowClient
 NAMES = {"spam": "social-inbox-spam", "importance": "social-inbox-importance", "category": "social-inbox-category"}
 BUNDLE = Path("backend/services/ml-inference-service/models/bundle.joblib")
 ALIAS = "champion"
+PREVIOUS = "previous_champion"
 
 
-def export_bundle(client: MlflowClient, out: Path = BUNDLE) -> str:
-    models, versions = {}, {}
-    for key, name in NAMES.items():
-        mv = client.get_model_version_by_alias(name, ALIAS)
-        models[key] = mlflow.sklearn.load_model(f"models:/{name}@{ALIAS}")
-        versions[key] = int(mv.version)
+def export_bundle(versions: dict[str, int], out: Path) -> str:
+    models = {key: mlflow.sklearn.load_model(f"models:/{name}/{versions[key]}") for key, name in NAMES.items()}
     version = "risk:{importance}|spam:{spam}|category:{category}".format(**versions)
-    out.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(
         {"version": version, "versions": versions, "models": models, "exported_at": datetime.now(UTC).isoformat()}, out
     )
-    (out.parent / "bundle.json").write_text(json.dumps({"version": version, "versions": versions}, indent=2))
+    out.with_suffix(".json").write_text(json.dumps({"version": version, "versions": versions}, indent=2))
     return version
 
 
-def promote(client: MlflowClient, candidate_dir: Path) -> None:
+def apply_release(client: MlflowClient, previous: dict[str, int], versions: dict[str, int], out: Path) -> str:
+    """Validate all artifacts before changing any alias. Restore aliases if an update fails."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent) as directory:
+        staged = Path(directory) / out.name
+        metadata = out.with_suffix(".json")
+        original_metadata = metadata.read_bytes() if metadata.exists() else None
+        version = export_bundle(versions, staged)
+        changed = []
+        metadata_changed = False
+        try:
+            for key, name in NAMES.items():
+                changed.append(key)
+                client.set_registered_model_alias(name, ALIAS, str(versions[key]))
+            staged.with_suffix(".json").replace(metadata)
+            metadata_changed = True
+            staged.replace(out)
+        except Exception as error:
+            if metadata_changed:
+                try:
+                    if original_metadata is None:
+                        metadata.unlink(missing_ok=True)
+                    else:
+                        metadata.write_bytes(original_metadata)
+                except OSError as restore_error:
+                    error.add_note(f"Could not restore bundle metadata: {restore_error}")
+            for key in reversed(changed):
+                name = NAMES[key]
+                try:
+                    if previous[key]:
+                        client.set_registered_model_alias(name, ALIAS, str(previous[key]))
+                    else:
+                        client.delete_registered_model_alias(name, ALIAS)
+                except Exception as restore_error:
+                    error.add_note(f"Could not restore {name}@{ALIAS}: {restore_error}")
+            raise
+    return version
+
+
+def promote(client: MlflowClient, candidate_dir: Path, out: Path = BUNDLE) -> str:
     meta = json.loads((candidate_dir / "meta.json").read_text())
+    versions = {
+        key: int(mlflow.register_model(meta["models"][key]["model_uri"], name).version) for key, name in NAMES.items()
+    }
+    previous = {key: int(client.get_registered_model(name).aliases.get(ALIAS, "0")) for key, name in NAMES.items()}
     for key, name in NAMES.items():
-        mv = mlflow.register_model(meta["models"][key]["model_uri"], name)
-        client.set_registered_model_alias(name, ALIAS, mv.version)
-        client.set_model_version_tag(name, mv.version, "promoted_at", datetime.now(UTC).isoformat())
-        print(f"{name}: version {mv.version} is now @{ALIAS}")
+        client.set_model_version_tag(name, str(versions[key]), PREVIOUS, str(previous[key]))
+    version = apply_release(client, previous, versions, out)
+    promoted_at = datetime.now(UTC).isoformat()
+    for key, name in NAMES.items():
+        client.set_model_version_tag(name, str(versions[key]), "promoted_at", promoted_at)
+    return version
 
 
-def rollback(client: MlflowClient) -> None:
-    for name in NAMES.values():
-        current = int(client.get_model_version_by_alias(name, ALIAS).version)
-        if current <= 1:
-            sys.exit(f"{name}: no previous version to roll back to")
-        client.set_registered_model_alias(name, ALIAS, str(current - 1))
-        print(f"{name}: @{ALIAS} moved back from v{current} to v{current - 1}")
+def rollback(client: MlflowClient, out: Path = BUNDLE) -> str:
+    previous, versions = {}, {}
+    for key, name in NAMES.items():
+        current = client.get_model_version_by_alias(name, ALIAS)
+        previous[key] = int(current.version)
+        if PREVIOUS in current.tags:
+            target = int(current.tags[PREVIOUS])
+        else:
+            # Legacy releases recorded promotion time but did not record their predecessor.
+            promoted_at = current.tags.get("promoted_at", "")
+            historical = [
+                item
+                for item in client.search_model_versions(f"name = '{name}'")
+                if "promoted_at" in item.tags and item.tags["promoted_at"] < promoted_at
+            ]
+            latest = max(historical, default=None, key=lambda item: item.tags["promoted_at"])
+            target = int(latest.version) if latest else 0
+        if target <= 0 or target == previous[key]:
+            sys.exit(f"{name}: no previous champion recorded")
+        versions[key] = target
+    return apply_release(client, previous, versions, out)
 
 
 def main() -> None:
@@ -76,7 +132,7 @@ def main() -> None:
     client = MlflowClient()
 
     if args.rollback:
-        rollback(client)
+        version = rollback(client)
     else:
         report = json.loads(Path(args.metrics).read_text())
         if not report["all_passed"]:
@@ -85,9 +141,8 @@ def main() -> None:
         print(json.dumps(report["values"], indent=2))
         if not args.yes and input("Promote these models to champion? [y/N] ").strip().lower() != "y":
             sys.exit("Cancelled.")
-        promote(client, Path(args.candidate))
+        version = promote(client, Path(args.candidate))
 
-    version = export_bundle(client)
     print(f"Bundle exported: {version} -> {BUNDLE}")
     print("Serve it with: docker compose up -d --build ml-inference-service")
 

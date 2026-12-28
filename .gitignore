@@ -38,3 +38,10 @@ mlflow.db
 
 # Local Redis snapshot
 dump.rdb
+
+# Local lab state and secrets
+/lab/feast/data/
+/lab/kind/kubeconfig
+/lab/kind/terraform/.terraform/
+/lab/kind/terraform/*.tfstate*
+/lab/kind/terraform/*.tfvars

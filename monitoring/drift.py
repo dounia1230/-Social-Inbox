@@ -17,11 +17,13 @@ Usage
 
 import argparse
 import json
+import os
 import random
 import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 
@@ -31,9 +33,10 @@ sys.path.insert(0, str(ROOT / "backend" / "libs" / "common"))
 from common.risk_rules import amounts  # noqa: E402
 from common.text import detect_language  # noqa: E402
 
-REPORTS = ROOT / "monitoring" / "reports"
+REPORTS = Path(os.environ.get("MONITORING_REPORTS_DIR", ROOT / "monitoring" / "reports"))
 IMPORTANCE = {"faible": "low", "moyen": "medium", "élevé": "high", "critique": "critical"}
 DRIFT_SHARE = 0.5  # drift if at least half of the features drifted
+PREDICTIONS = {"spam_label": "predicted_spam", "importance": "predicted_importance", "category": "predicted_category"}
 
 
 def features(df: pd.DataFrame) -> pd.DataFrame:
@@ -58,20 +61,60 @@ def reference_data() -> pd.DataFrame:
     return features(df)
 
 
-def current_from_api(api: str, email: str, password: str, days: int) -> pd.DataFrame:
+def current_from_api(api: str, email: str, password: str, days: int) -> list[dict]:
     import httpx
 
-    token = httpx.post(f"{api}/api/v1/auth/login", json={"email": email, "password": password}).json()["accessToken"]
-    rows = httpx.get(
-        f"{api}/api/v1/ops/export", params={"days": days}, headers={"Authorization": f"Bearer {token}"}, timeout=30
-    ).json()
-    if not rows:
-        sys.exit("No message this week: nothing to compare.")
-    df = pd.DataFrame(rows)
-    # A human correction is the real label; otherwise the prediction.
-    df["category"] = [r["corrections"].get("category", r["predicted_category"]) for r in rows]
-    df["importance"] = [r["corrections"].get("importance", r["predicted_importance"]) for r in rows]
-    return features(df)
+    with httpx.Client(base_url=api, timeout=30) as client:
+        login = client.post("/api/v1/auth/login", json={"email": email, "password": password}).raise_for_status()
+        token = login.json()["accessToken"]
+        response = client.get("/api/v1/ops/export", params={"days": days}, headers={"Authorization": f"Bearer {token}"})
+        return response.raise_for_status().json()
+
+
+def evaluated_labels(rows: list[dict]) -> dict:
+    """Score only adjudicated fields, grouped by their original prediction source and model version."""
+    from sklearn.metrics import accuracy_score, f1_score
+
+    groups: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+    for row in rows:
+        for field, column in PREDICTIONS.items():
+            truth, prediction = row["corrections"].get(field), row.get(column)
+            if not truth or not prediction:
+                continue
+            if field == "spam_label" and prediction in ("clean", "newsletter"):
+                prediction = "ham"
+            key = (row.get("model_version") or "unknown", row.get("prediction_source", "workflow"), field)
+            groups.setdefault(key, []).append((truth, prediction))
+
+    scores = []
+    model_recall = []
+    for (version, source, field), pairs in sorted(groups.items()):
+        truth, predictions = zip(*pairs, strict=True)
+        critical = [prediction for actual, prediction in pairs if field == "importance" and actual == "critical"]
+        recall = critical.count("critical") / len(critical) if critical else None
+        if source == "model" and recall is not None:
+            model_recall.append(recall)
+        scores.append(
+            {
+                "model_version": version,
+                "prediction_source": source,
+                "field": field,
+                "labelled_rows": len(pairs),
+                "accuracy": round(accuracy_score(truth, predictions), 4),
+                "macro_f1": round(f1_score(truth, predictions, average="macro", zero_division=0), 4),
+                "critical_labels": len(critical),
+                "critical_recall": recall,
+            }
+        )
+    return {"messages_in_window": len(rows), "scores": scores, "critical_recall": min(model_recall, default=None)}
+
+
+def write_status(path: Path, status: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        tmp_path = Path(directory) / path.name
+        tmp_path.write_text(json.dumps(status, indent=2), encoding="utf-8")
+        tmp_path.replace(path)
 
 
 def simulated_current(n: int = 300) -> pd.DataFrame:
@@ -132,23 +175,41 @@ def run(reference: pd.DataFrame, current: pd.DataFrame, out_dir: Path = REPORTS)
         "reference_rows": len(reference),
         "current_rows": len(current),
     }
-    (out_dir / "drift_status.json").write_text(json.dumps(status, indent=2))
+    write_status(out_dir / "drift_status.json", status)
     return status
+
+
+def run_weekly(api: str, email: str, password: str, days: int = 7, out_dir: Path = REPORTS) -> dict:
+    rows = current_from_api(api, email, password, days)
+    quality = {"generated_at": datetime.now(UTC).isoformat(), "days": days, **evaluated_labels(rows)}
+    write_status(out_dir / "quality_status.json", quality)
+    if not rows:
+        status = {"generated_at": quality["generated_at"], "drift_detected": False, "drift_share": 0, "current_rows": 0}
+        write_status(out_dir / "drift_status.json", status)
+        return status
+    current = pd.DataFrame(rows).rename(
+        columns={"predicted_category": "category", "predicted_importance": "importance"}
+    )
+    return run(reference_data(), features(current), out_dir)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulate", action="store_true")
-    parser.add_argument("--api", default="http://localhost:8000")
-    parser.add_argument("--email", default="admin@social-inbox.local")
-    parser.add_argument("--password", default="admin123")
+    parser.add_argument("--api", default=os.getenv("MONITORING_API_URL", "http://localhost:8000"))
+    parser.add_argument("--email", default=os.getenv("SEED_ADMIN_EMAIL", "admin@social-inbox.local"))
+    parser.add_argument("--password", default=os.getenv("SEED_ADMIN_PASSWORD", "admin123"))
     parser.add_argument("--days", type=int, default=7)
     args = parser.parse_args()
 
-    current = simulated_current() if args.simulate else current_from_api(args.api, args.email, args.password, args.days)
-    status = run(reference_data(), current)
+    status = (
+        run(reference_data(), simulated_current())
+        if args.simulate
+        else run_weekly(args.api, args.email, args.password, args.days)
+    )
     print(json.dumps(status, indent=2))
-    print(f"Report: {REPORTS / 'drift_report.html'}")
+    if status["current_rows"]:
+        print(f"Report: {REPORTS / 'drift_report.html'}")
     if status["drift_detected"]:
         print("DRIFT DETECTED -> decide whether to retrain (dvc repro, then ml.promote).")
 

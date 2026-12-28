@@ -147,11 +147,25 @@ def process_message(
     state.risk_reasons, state.risk_alert = decision.reasons, decision.alert
     state.category = pred["category"]["id"]
     state.category_confidence = pred["category"]["confidence"]
+    prediction = {
+        "spam_label": pred["spam"]["verdict"],
+        "importance": pred["importance"]["level"],
+        "category": pred["category"]["id"],
+    }
 
     if verdict != SpamVerdict.CLEAN:
         # Rule 2: spam never reaches the draft-service
         state.status = Status.SPAM
-        audit(db, "system", "classified_spam", message_id, verdict=verdict, score=state.spam_score)
+        audit(
+            db,
+            "system",
+            "classified_spam",
+            message_id,
+            verdict=verdict,
+            score=state.spam_score,
+            risk=state.risk_level,
+            prediction=prediction,
+        )
     else:
         create_draft(db, clients, state)
         state.status = Status.TO_VALIDATE
@@ -163,6 +177,7 @@ def process_message(
             risk=state.risk_level,
             category=state.category,
             model_version=state.model_version,
+            prediction=prediction,
         )
 
     state.analysis_state = "done"

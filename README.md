@@ -186,7 +186,17 @@ poetry run dvc metrics show           # seuils de promotion
 poetry run python -m ml.promote       # décision humaine → alias champion → bundle figé
 docker compose up -d --build ml-inference-service
 poetry run python -m ml.promote --rollback   # retour à la version précédente
+docker compose up -d --build ml-inference-service
 ```
+
+Sous Linux ou macOS avec Bash, `python3.12 -m venv .venv` puis `source .venv/bin/activate`
+préparent l'environnement virtuel. Sous Git Bash avec Python 3.12 déjà sélectionné, utiliser
+`python -m venv .venv` puis `source .venv/Scripts/activate`. Dans les deux cas, installer les
+versions verrouillées avec `poetry install --with ml,dev --no-root`.
+
+Le retour arrière utilise le champion enregistré au moment de la promotion et prépare les trois
+artefacts avant de changer les alias. Pour les anciennes promotions, la commande utilise les dates
+de promotion enregistrées dans MLflow. Prévoir un seul opérateur de promotion par registre.
 
 | Modèle | Méthode | Référence | Seuil de promotion | Test |
 |---|---|---|---|---|
@@ -200,6 +210,7 @@ contrat Pandera vérifie chaque ligne. Découpage par conversation et par date (
 
 DVC : le remote par défaut est un dossier local (`../social-inbox-dvc-storage`). Pour partager les
 données avec l'équipe : `dvc remote add -d gdrive gdrive://<id-du-dossier>` puis `dvc push`.
+Le laboratoire [MinIO](#stockage-dvc-avec-minio) fournit aussi un remote S3 local.
 
 ## Surveillance
 
@@ -210,12 +221,92 @@ poetry run python monitoring/drift.py               # vraie semaine, via l'API
 
 Le rapport `monitoring/reports/drift_report.html` s'ouvre dans un navigateur ; `drift_status.json` est
 lu par `ml-inference-service` → Prometheus → alerte `DataDriftDetected` et tuile rouge dans Grafana.
-Alertes : service arrêté, latence p95 > 300 ms, erreurs > 2 %, dérive, corrections humaines > 15 % sur 7 jours.
+`quality_status.json` évalue les champs corrigés par les agents face aux prédictions d'origine, par
+version de modèle. Le rapport indique la taille de chaque échantillon. Les anciens messages sans
+instantané du modèle apparaissent séparément avec la source `workflow`. Sans correction critique,
+le rappel critique reste indisponible. La simulation ne modifie pas le rapport de qualité réelle.
+
+Grafana affiche aussi la longueur de la file Redis et les messages analysés par le worker. Les alertes
+couvrent l'arrêt d'un service, une latence p95 > 300 ms, des erreurs > 2 %, la dérive, un taux de
+correction humaine > 15 % sur 7 jours et un rappel critique mesuré < 99 %.
+
+### Orchestration Prefect
+
+Après `dvc pull` ou `dvc repro`, lancer l'application Compose et installer le groupe optionnel.
+Dans un premier terminal depuis la racine, démarrer le serveur local avec `uv`. Son environnement
+séparé utilise SQLAlchemy 2.0 pour le planificateur Prefect.
+
+```powershell
+poetry install --with ml,orchestration --no-root
+uv tool run --from 'prefect==3.7.2' --with 'sqlalchemy>=2.0,<2.1' --with 'fastapi==0.115.14' prefect server start
+```
+
+Dans un second terminal, enregistrer les déploiements et laisser le processus en cours pour exécuter
+les runs planifiés. Le rapport hebdomadaire s'exécute le lundi à 08 h UTC. Il utilise les identifiants
+administrateur du `.env`. Si l'API est sur un autre port, définir `MONITORING_API_URL`.
+
+```powershell
+$env:PREFECT_API_URL = 'http://127.0.0.1:4200/api'
+$env:MLFLOW_TRACKING_URI = 'http://127.0.0.1:5000'
+$env:PYTHONUTF8 = '1'
+poetry run python -m monitoring.flows
+```
+
+Depuis l'interface Prefect (`http://127.0.0.1:4200`), lancer `weekly` à la demande ou `train-candidate`
+pour exécuter les étapes DVC. La promotion garde sa commande et sa validation manuelle.
+
+## Laboratoires complémentaires
+
+### Kubernetes local avec kind et Terraform
+
+Installer `kind`, `kubectl` et Terraform 1.8 ou plus, puis utiliser Docker en mode conteneurs Linux.
+Le laboratoire déploie l'interface, les six services FastAPI, le worker Celery, PostgreSQL et Redis
+dans un cluster kind dédié. Utiliser le simulateur de messages pour la recette locale.
+
+```powershell
+kind create cluster --name social-inbox-lab --config lab/kind/cluster.yaml --kubeconfig lab/kind/kubeconfig
+docker compose -p social-inbox build web api-gateway channel-service workflow-service ml-inference-service draft-service dashboard-service
+docker compose pull postgres redis
+$platform = 'linux/' + (docker info --format '{{.Architecture}}').Replace('x86_64','amd64').Replace('aarch64','arm64')
+$images = Join-Path ([System.IO.Path]::GetTempPath()) 'social-inbox-lab-images.tar'
+docker image save --platform $platform --output $images social-inbox-web:latest social-inbox-api-gateway:latest social-inbox-channel-service:latest social-inbox-workflow-service:latest social-inbox-ml-inference-service:latest social-inbox-draft-service:latest social-inbox-dashboard-service:latest pgvector/pgvector:pg16 redis:7-alpine
+kind load image-archive --name social-inbox-lab $images
+terraform -chdir=lab/kind/terraform init
+terraform -chdir=lab/kind/terraform apply
+kubectl --kubeconfig lab/kind/kubeconfig -n social-inbox port-forward svc/web 3002:80
+```
+
+Ouvrir `http://127.0.0.1:3002` et se connecter avec `admin@social-inbox.local` et le mot de passe
+saisi dans Terraform. Les canaux externes, Keycloak, Ollama et le profil de monitoring restent
+disponibles dans la stack Compose. L'état Terraform contient les secrets du cluster local.
+Pour supprimer le laboratoire et ses données, lancer `terraform -chdir=lab/kind/terraform destroy`
+puis `kind delete cluster --name social-inbox-lab --kubeconfig lab/kind/kubeconfig`.
+
+### Feast
+
+Avec le CSV DVC disponible et `uv` installé, lancer `uv run --script lab/feast/demo.py`.
+L'exemple publie les caractéristiques numériques des messages de démonstration dans Parquet et SQLite,
+puis vérifie la même lecture historique et en ligne à partir de `message_id`.
+
+### Stockage DVC avec MinIO
+
+Renseigner `MINIO_ROOT_USER` et `MINIO_ROOT_PASSWORD` dans `.env`, puis définir `AWS_ACCESS_KEY_ID`
+et `AWS_SECRET_ACCESS_KEY` avec ces mêmes valeurs dans le terminal.
+
+```powershell
+poetry install --with ml,storage --no-root
+docker compose -f compose.storage.yaml up -d --build --wait
+poetry run python lab/storage/init_bucket.py
+poetry run dvc push -r minio
+poetry run dvc pull -r minio
+```
+
+La configuration garde le remote DVC local par défaut. Le labo MinIO écoute sur le port 9000 en local.
 
 ## Tests
 
 ```powershell
-poetry run pytest -q        # 79 tests, couverture du code métier ≥ 80 %
+poetry run pytest -q        # tests du code métier, des données et des services
 poetry run ruff check .
 ```
 

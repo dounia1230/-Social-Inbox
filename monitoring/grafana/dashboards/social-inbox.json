@@ -443,7 +443,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(social_inbox_human_corrections_total[7d])) / clamp_min(sum(increase(social_inbox_messages_processed_total[7d])), 1)"
+          "expr": "social_inbox_human_correction_rate"
         }
       ]
     },
@@ -571,8 +571,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (label) (increase(social_inbox_predictions_total{model=\"category\"}[1h]))",
-          "legendFormat": "{{label}}"
+          "expr": "sum by (label, version) (increase(social_inbox_predictions_total{model=\"category\"}[1h]))",
+          "legendFormat": "{{label}} · {{version}}"
         }
       ]
     },
@@ -603,6 +603,23 @@
           "legendFormat": "{{field}}"
         }
       ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Messages en attente (Celery)",
+      "gridPos": { "x": 0, "y": 36, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "social_inbox_queue_depth" }]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Rappel critique sur les messages corrigés",
+      "gridPos": { "x": 12, "y": 36, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 }, "overrides": [] },
+      "targets": [{ "refId": "A", "expr": "social_inbox_critical_recall >= 0" }]
     }
   ]
 }

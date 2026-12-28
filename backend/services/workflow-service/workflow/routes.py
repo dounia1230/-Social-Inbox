@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from workflow.models import BlockEntry, Draft, HardRuleRow, Label, MessageState, SpamSettings
+from workflow.models import AuditLog, BlockEntry, Draft, HardRuleRow, Label, MessageState, SpamSettings
 from workflow.pipeline import audit, create_draft
 
 router = APIRouter(prefix="/internal", dependencies=[Depends(require_internal_key)])
@@ -696,23 +696,35 @@ def stats_data(days: int = 7, db: Session = Depends(get_db)) -> dict:
 @router.get("/export")
 def export(days: int = 7, db: Session = Depends(get_db)) -> list[dict]:
     """This week's messages with predictions and human corrections (monitoring/drift.py)."""
-    states = db.scalars(
-        select(MessageState).where(MessageState.received_at >= since(days), MessageState.analysis_state == "done")
-    ).all()
+    recent = select(MessageState).where(MessageState.received_at >= since(days), MessageState.analysis_state == "done")
+    recent_ids = recent.with_only_columns(MessageState.message_id)
+    audit_rows = db.scalars(
+        select(AuditLog)
+        .where(AuditLog.message_id.in_(recent_ids), AuditLog.action.in_(("analyzed", "classified_spam")))
+        .order_by(AuditLog.id)
+    )
+    predictions = {row.message_id: row.details["prediction"] for row in audit_rows if "prediction" in row.details}
+    originals: dict[str, dict] = {}
     labels: dict[str, dict] = {}
-    for lb in db.scalars(select(Label)).all():
+    for lb in db.scalars(select(Label).where(Label.message_id.in_(recent_ids)).order_by(Label.id)):
+        originals.setdefault(lb.message_id, {}).setdefault(lb.field, lb.old_value)
         labels.setdefault(lb.message_id, {})[lb.field] = lb.new_value
-    return [
-        {
-            "message_id": s.message_id,
-            "date": iso(s.received_at),
-            "channel": s.channel,
-            "text": s.text,
-            "predicted_spam": s.spam_verdict,
-            "predicted_importance": s.risk_level,
-            "predicted_category": s.category,
-            "model_version": s.model_version,
-            "corrections": labels.get(s.message_id, {}),
-        }
-        for s in states
-    ]
+    rows = []
+    for s in db.scalars(recent):
+        prediction = predictions.get(s.message_id)
+        original = prediction or originals.get(s.message_id, {})
+        rows.append(
+            {
+                "message_id": s.message_id,
+                "date": iso(s.received_at),
+                "channel": s.channel,
+                "text": s.text,
+                "predicted_spam": original.get("spam_label") or s.spam_verdict,
+                "predicted_importance": original.get("importance") or s.risk_level,
+                "predicted_category": original.get("category") or s.category,
+                "prediction_source": "model" if prediction else "workflow",
+                "model_version": s.model_version,
+                "corrections": labels.get(s.message_id, {}),
+            }
+        )
+    return rows

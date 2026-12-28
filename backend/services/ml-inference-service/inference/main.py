@@ -41,6 +41,9 @@ CONFIDENCE = Histogram(
 )
 DRIFT = Gauge("social_inbox_drift_detected", "1 if the last Evidently report detected drift")
 DRIFT_SHARE = Gauge("social_inbox_drift_share", "Share of drifted features in the last report")
+CRITICAL_RECALL = Gauge(
+    "social_inbox_critical_recall", "Lowest measured critical recall across reviewed model versions"
+)
 
 
 class PredictionLog(Base):
@@ -170,6 +173,13 @@ def refresh_drift_gauge(path: str) -> None:
         DRIFT_SHARE.set(status.get("drift_share", 0))
     except (FileNotFoundError, ValueError):
         DRIFT.set(0)
+        DRIFT_SHARE.set(0)
+    try:
+        quality = json.loads(Path(path).with_name("quality_status.json").read_text())
+        recall = quality.get("critical_recall")
+        CRITICAL_RECALL.set(-1 if recall is None else recall)
+    except (FileNotFoundError, ValueError):
+        CRITICAL_RECALL.set(-1)
 
 
 def create_app(settings: Settings | None = None):

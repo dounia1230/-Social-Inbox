@@ -4,6 +4,7 @@ They cover the business rules of CLAUDE.md and the acceptance scenarios 1-3.
 """
 
 import time
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import func, select
@@ -322,3 +323,27 @@ def test_category_correction_is_a_human_label(stack):
     with stack.workflow_app.state.session_factory() as db:
         label = db.scalar(select(Label).where(Label.message_id == mid, Label.field == "category"))
         assert (label.old_value, label.new_value) == ("question", "vente")
+
+
+def test_monitoring_uses_original_predictions_and_counts_committed_messages(stack, monkeypatch):
+    redis = MagicMock()
+    redis.__enter__.return_value.llen.return_value = 3
+    monkeypatch.setattr("workflow.metrics.Redis.from_url", lambda *_args, **_kwargs: redis)
+    mid = stack.receive(QUESTION)
+    stack.receive(PHISHING)
+    for category in ("vente", "facture"):
+        assert stack.api("POST", f"/messages/{mid}/category", json={"category": category}).status_code == 200
+
+    rows = stack.api("GET", "/ops/export", role="admin").json()
+    row = next(row for row in rows if row["message_id"] == mid)
+    assert row["predicted_category"] == "question"
+    assert row["prediction_source"] == "model"
+    assert row["corrections"]["category"] == "facture"
+
+    metrics = stack.workflow.get("/business-metrics")
+    assert metrics.status_code == 200, metrics.text
+    assert 'status="to_validate"} 1.0' in metrics.text
+    assert 'status="spam"} 1.0' in metrics.text
+    assert 'social_inbox_human_corrections_total{field="category"} 2.0' in metrics.text
+    assert "social_inbox_human_correction_rate 0.5" in metrics.text
+    assert "social_inbox_queue_depth 3.0" in metrics.text
