@@ -1,5 +1,6 @@
 """Process stored Gmail PDF references without blocking message ingestion."""
 
+import json
 import logging
 import re
 import socket
@@ -14,7 +15,7 @@ from googleapiclient.errors import HttpError
 from sqlalchemy import select
 
 from channel.adapters import GmailAdapter
-from channel.models import Attachment, Message
+from channel.models import Attachment, AttachmentText, Message
 
 log = logging.getLogger(__name__)
 MAX_PDF_BYTES = 10 * 1024 * 1024
@@ -53,37 +54,49 @@ def scan_pdf(data: bytes, host: str, port: int) -> bool:
     raise OSError("Unexpected ClamAV scan response")
 
 
-def process_pdf(attachment: Attachment, message: Message, gmail: GmailAdapter, settings: Settings) -> None:
+def extract_pdf_pages(data: bytes, timeout: int = 10) -> list[dict] | None:
+    try:
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("pdf_text.py"))],
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=True,
+        )
+        return json.loads(result.stdout)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def process_pdf(attachment: Attachment, message: Message, gmail: GmailAdapter, settings: Settings) -> list[dict] | None:
     if attachment.size > MAX_PDF_BYTES:
         attachment.status = "too_large"
-        return
+        return None
     try:
         data = gmail.fetch_pdf(message.external_id, attachment.part_id, attachment.provider_id, MAX_PDF_BYTES)
     except ValueError:
         attachment.status = "invalid"
-        return
+        return None
     if len(data) > MAX_PDF_BYTES:
         attachment.status = "too_large"
-        return
+        return None
     if not data.startswith(b"%PDF-"):
         attachment.status = "invalid"
-        return
+        return None
     if not scan_pdf(data, settings.clamav_host, settings.clamav_port):
         attachment.status = "blocked"
-        return
+        return None
 
-    try:
-        result = subprocess.run(
-            [sys.executable, str(Path(__file__).with_name("pdf_text.py"))],
-            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    pages = extract_pdf_pages(data)
+    if pages is None:
         attachment.status = "unreadable"
-        return
+        return None
     attachment.status = "ready"
     attachment.content = data
-    if looks_like_cv(attachment.filename, message.subject, result.stdout.decode("utf-8")):
+    if looks_like_cv(attachment.filename, message.subject, "\n".join(page["text"] for page in pages)):
         attachment.candidate_status = "suggested"
+    return pages
 
 
 def process_pending_pdfs(session_factory, gmail: GmailAdapter, settings: Settings, publish) -> None:
@@ -99,7 +112,9 @@ def process_pending_pdfs(session_factory, gmail: GmailAdapter, settings: Setting
                 continue
             message = db.get(Message, attachment.message_id)
             try:
-                process_pdf(attachment, message, gmail, settings)
+                pages = process_pdf(attachment, message, gmail, settings)
+                if pages is not None:
+                    db.add(AttachmentText(attachment_id=attachment.id, pages=pages))
             except HttpError as exc:
                 if exc.resp.status not in (404, 410):
                     log.warning("Google could not supply a pending PDF (status %s)", exc.resp.status)

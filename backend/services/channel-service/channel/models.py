@@ -64,6 +64,17 @@ class Attachment(Base):
     content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
 
+class AttachmentText(Base):
+    """The bounded page text of a clean attachment, including an empty result."""
+
+    __tablename__ = "attachment_text"
+
+    attachment_id: Mapped[str] = mapped_column(
+        ForeignKey("channel.attachments.id", ondelete="CASCADE"), primary_key=True
+    )
+    pages: Mapped[list] = mapped_column(JSON)
+
+
 class Outbox(Base):
     __tablename__ = "outbox"
 

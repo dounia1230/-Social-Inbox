@@ -6,6 +6,7 @@ the production code uses plain httpx clients.
 
 import httpx
 from common.config import Settings
+from common.pdf_context import PdfContext, PdfDocument
 
 
 class ServiceClients:
@@ -32,19 +33,34 @@ class ServiceClients:
         r.raise_for_status()
         return r.json()
 
+    def pdf_context(self, message_id: str) -> PdfContext:
+        r = self.channel.get(f"/internal/messages/{message_id}/pdf-context")
+        r.raise_for_status()
+        return PdfContext.model_validate(r.json())
+
     def generate_draft(
-        self, text: str, contact_name: str, category: str, instruction: str = "", risk_level: str = ""
+        self,
+        text: str,
+        contact_name: str,
+        category: str,
+        instruction: str = "",
+        risk_level: str = "",
+        *,
+        pdfs: list[PdfDocument] | None = None,
+        subject: str = "",
     ) -> dict:
-        r = self.draft.post(
-            "/internal/generate",
-            json={
-                "messageText": text,
-                "contactName": contact_name,
-                "category": category,
-                "riskLevel": risk_level,
-                "instruction": instruction,
-            },
-        )
+        path = "/internal/generate"
+        payload = {
+            "messageText": text,
+            "contactName": contact_name,
+            "category": category,
+            "riskLevel": risk_level,
+            "instruction": instruction,
+        }
+        if pdfs:
+            path = "/internal/generate-from-pdfs"
+            payload.update(subject=subject, pdfs=[document.model_dump(mode="json") for document in pdfs])
+        r = self.draft.post(path, json=payload)
         r.raise_for_status()
         return r.json()
 

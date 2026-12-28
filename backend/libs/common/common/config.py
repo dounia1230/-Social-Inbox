@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     gmail_credentials_path: str = "secrets/gmail_credentials.json"
     gmail_token_path: str = "secrets/gmail_token.json"
+    gmail_managed_token_path: str = "gmail-auth/token.json"
     gmail_account: str = ""
     gmail_query: str = "in:inbox is:unread"
     poll_interval_seconds: int = 10

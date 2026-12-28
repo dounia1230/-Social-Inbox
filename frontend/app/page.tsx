@@ -2,17 +2,36 @@
 // Accueil: what needs attention now, and today's activity.
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/components/providers";
 import { Shell } from "@/components/Shell";
 import { ChannelBadge, Kpi, Loading, RiskPill } from "@/components/ui";
-import { api, MessageItem, Stats } from "@/lib/api";
+import { api, ApiError, MessageItem, Stats } from "@/lib/api";
 import { ago, minutes, pct } from "@/lib/format";
 
 export default function HomePage() {
   const { user, version, counters } = useApp();
   const [urgent, setUrgent] = useState<MessageItem[] | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
+  const gmailCallbackStarted = useRef(false);
+
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_SOCIAL_INBOX_SERVER === "true" || gmailCallbackStarted.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const state = params.get("state");
+    const code = params.get("code");
+    const error = params.get("error");
+    if (!state || (!code && !error)) return;
+    gmailCallbackStarted.current = true;
+    window.history.replaceState(window.history.state, "", "/");
+    api.completeLocalGmail({ state, code: code || undefined, error: error || undefined })
+      .then(() => window.location.replace("/channels/?gmail=connected"))
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) return;
+        const query = new URLSearchParams({ gmail: "error", reason: err instanceof ApiError ? err.detail : "gmail_oauth_failed" });
+        window.location.replace(`/channels/?${query}`);
+      });
+  }, []);
 
   useEffect(() => {
     if (!user) return;

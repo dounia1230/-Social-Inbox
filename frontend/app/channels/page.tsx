@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useApp } from "@/components/providers";
 import { Shell } from "@/components/Shell";
 import { ChannelBadge, Loading, Spinner } from "@/components/ui";
-import { api, ChannelInfo, ChannelTest, errorMessage, getToken, Member, Role } from "@/lib/api";
+import { api, ApiError, ChannelInfo, ChannelTest, errorMessage, getToken, Member, Role } from "@/lib/api";
 import { ago, ROLE } from "@/lib/format";
 
 const STATUS: Record<ChannelInfo["status"], [string, string]> = {
@@ -19,13 +19,41 @@ export default function ChannelsPage() {
   const [tests, setTests] = useState<Record<string, ChannelTest | "pending">>({});
   const [invite, setInvite] = useState<{ name: string; email: string; role: Role }>({ name: "", email: "", role: "agent" });
   const [invited, setInvited] = useState<string | null>(null);
+  const [connectingGmail, setConnectingGmail] = useState(false);
   const isAdmin = user?.role === "admin";
+  const hosted = process.env.NEXT_PUBLIC_SOCIAL_INBOX_SERVER === "true";
 
   const load = useCallback(async () => {
     const [c, t] = await Promise.all([api.channels(), api.team()]);
     setChannels(c); setTeam(t);
   }, []);
   useEffect(() => { if (user) load().catch((e) => toast(errorMessage(e), "err")); }, [user, load, version, toast]);
+
+  useEffect(() => {
+    if (!isAdmin || hosted) return;
+    const url = new URL(window.location.href);
+    const status = url.searchParams.get("gmail");
+    if (status === "connected") toast("Gmail est connecté. Les nouveaux messages seront synchronisés.", "ok");
+    if (status === "error") {
+      toast(errorMessage(new ApiError(400, url.searchParams.get("reason") || "gmail_oauth_failed")), "err");
+    }
+    if (status) {
+      url.searchParams.delete("gmail");
+      url.searchParams.delete("reason");
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }, [hosted, isAdmin, toast]);
+
+  async function connectLocalGmail() {
+    setConnectingGmail(true);
+    try {
+      const { url } = await api.startLocalGmail(window.location.origin);
+      window.location.assign(url);
+    } catch (e) {
+      toast(errorMessage(e), "err");
+      setConnectingGmail(false);
+    }
+  }
 
   async function test(id: string) {
     setTests((t) => ({ ...t, [id]: "pending" }));
@@ -56,10 +84,12 @@ export default function ChannelsPage() {
         <div className="stack">
           <div className="grid k4">
             {channels.map((c) => (
-              <ChannelCard key={c.id} channel={c} result={tests[c.id]} isAdmin={isAdmin} onTest={() => test(c.id)} />
+              <ChannelCard key={c.id} channel={c} result={tests[c.id]} isAdmin={isAdmin} onTest={() => test(c.id)}
+                onConnect={isAdmin && !hosted && c.id === "ch_email" ? connectLocalGmail : undefined}
+                connecting={connectingGmail} />
             ))}
           </div>
-          {isAdmin && (process.env.NEXT_PUBLIC_SOCIAL_INBOX_SERVER === 'true'
+          {isAdmin && (hosted
             ? <GmailSetup channel={channels.find((channel) => channel.id === 'ch_email')} />
             : <LocalGmailSetup />)}
           <div className="grid k2">
@@ -104,8 +134,9 @@ export default function ChannelsPage() {
   );
 }
 
-function ChannelCard({ channel, result, isAdmin, onTest }: {
+function ChannelCard({ channel, result, isAdmin, onTest, onConnect, connecting }: {
   channel: ChannelInfo; result?: ChannelTest | "pending"; isAdmin: boolean; onTest: () => void;
+  onConnect?: () => void; connecting: boolean;
 }) {
   const tested = result && result !== "pending" ? result : undefined;
   const status = tested?.ok === false ? "action_required" : channel.status;
@@ -119,6 +150,11 @@ function ChannelCard({ channel, result, isAdmin, onTest }: {
       <div><strong>{channel.provider}</strong><div className="muted small">{tested?.account ?? channel.account}</div></div>
       <div className="muted small">Dernier message importé · {channel.lastMessageAt ? ago(channel.lastMessageAt) : "—"}</div>
       {channel.details.map((detail) => <div key={detail} className="small muted">{detail}</div>)}
+      {onConnect && (
+        <button type="button" className="btn primary sm" onClick={onConnect} disabled={connecting}>
+          {connecting ? <Spinner /> : channel.status === "connected" ? "Reconnecter Gmail" : "Connecter Gmail"}
+        </button>
+      )}
       {isAdmin && channel.status === "connected" && (
         <div className="row">
           <button className="btn sm" data-test={channel.id} onClick={onTest} disabled={result === "pending"}>
@@ -145,9 +181,7 @@ function LocalGmailSetup() {
         <li>Activez l’API Gmail dans Google Cloud et créez un client OAuth de type <strong>Application de bureau</strong>.</li>
         <li>Ajoutez le compte Gmail aux utilisateurs de test si l’application est en mode test.</li>
         <li>Enregistrez le fichier JSON téléchargé dans <code>secrets/gmail_credentials.json</code>.</li>
-        <li>Depuis le dossier du projet, exécutez <code>poetry run python backend/services/channel-service/channel/gmail_auth.py</code>,
-          puis autorisez le compte dans Google.</li>
-        <li>Exécutez <code>docker compose restart channel-service channel-poller</code>, puis actualisez cette page et testez la connexion.</li>
+        <li>Cliquez sur <strong>Connecter Gmail</strong> et autorisez votre boîte dans Google.</li>
       </ol>
     </details>
   );

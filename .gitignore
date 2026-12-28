@@ -27,6 +27,7 @@ node_modules/
 
 # Channel secrets (Gmail OAuth files)
 /secrets/
+/gmail-auth/
 
 # MLflow local store (the compose "mlflow" service keeps the real registry)
 mlflow.db

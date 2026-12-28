@@ -174,6 +174,8 @@ function Detail({ id, onChanged, onDirty }: { id: string; onChanged: () => void;
   const draft = d.draft;
   const editable = !!draft && ["to_validate", "failed"].includes(d.status) && ["proposed", "edited", "failed"].includes(draft.status ?? "");
   const isDirty = !!draft && text !== draft.text;
+  const readyPdf = d.attachments.some((attachment) => attachment.status === "ready");
+  const pdfDraftRestricted = d.permissions.pdfDraftRestricted;
   const history = conv.filter((c) => !c.current || conv.length > 1);
 
   async function act(name: string, fn: () => Promise<void>) {
@@ -204,7 +206,14 @@ function Detail({ id, onChanged, onDirty }: { id: string; onChanged: () => void;
     if (reason === null) return;
     act("reject", async () => { await api.reject(draft!.id, reason); toast("Brouillon rejeté : il ne sera pas envoyé"); });
   };
-  const regenerate = () => act("regen", async () => { await api.regenerate(d.id, instruction); setInstruction(""); toast("Nouveau brouillon généré", "ok"); });
+  const regenerate = (usePdfs = false) => {
+    if (usePdfs && isDirty && !confirm("Remplacer le brouillon et ses modifications non enregistrées ?")) return;
+    return act(usePdfs ? "regen-pdf" : "regen", async () => {
+      await api.regenerate(id, instruction, usePdfs);
+      setInstruction("");
+      toast(usePdfs ? "Brouillon basé sur les PDF généré" : "Nouveau brouillon généré", "ok");
+    });
+  };
   const sendManual = () => act("manual", async () => { await api.reply(d.id, manual); setManual(""); toast("Réponse envoyée", "ok"); });
   const escalate = () => {
     if (!confirm("Passer ce message en risque critique ? Seul un administrateur pourra le valider.")) return;
@@ -337,15 +346,35 @@ function Detail({ id, onChanged, onDirty }: { id: string; onChanged: () => void;
                 Risque critique : seul un administrateur peut approuver ce brouillon. Vous pouvez le modifier et le laisser à l'administrateur.
               </div>
             )}
+            {d.attachments.length === 0 && (
+              <div className="row">
+                <input type="text" id="instruction" placeholder="Consigne de rédaction"
+                  value={instruction} onChange={(e) => setInstruction(e.target.value)} style={{ flex: 1 }} />
+                <button className="btn" id="regen" disabled={!!busy} onClick={() => regenerate()}>{busy === "regen" ? <Spinner /> : "Régénérer"}</button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!pdfDraftRestricted && readyPdf && ["to_validate", "failed"].includes(d.status) && (
+          <div className="card stack">
+            {!draft && <div className="muted small">Aucun brouillon n’a pu être généré à partir du PDF.</div>}
             <div className="row">
-              <input type="text" id="instruction" placeholder="Consigne pour régénérer (ex. proposer un remplacement)"
-                value={instruction} onChange={(e) => setInstruction(e.target.value)} style={{ flex: 1 }} />
-              <button className="btn" id="regen" disabled={!!busy} onClick={regenerate}>{busy === "regen" ? <Spinner /> : "Régénérer"}</button>
+              <input type="text" id="pdf-instruction" aria-label="Consigne pour la réponse basée sur le PDF"
+                placeholder="Consigne de rédaction" value={instruction}
+                onChange={(e) => setInstruction(e.target.value)} style={{ flex: 1 }} />
+              <button className="btn" id="regen-pdf" disabled={!!busy} onClick={() => regenerate(true)}>
+                {busy === "regen-pdf" ? <Spinner /> : "Rédiger à partir des PDF"}
+              </button>
             </div>
           </div>
         )}
 
-        {!editable && ["to_validate", "rejected", "failed"].includes(d.status) && (
+        {pdfDraftRestricted && (
+          <div className="card"><div className="banner info">La réponse basée sur un PDF est réservée aux administrateurs.</div></div>
+        )}
+
+        {!pdfDraftRestricted && !editable && ["to_validate", "rejected", "failed"].includes(d.status) && (
           <div className="card stack">
             <h2 style={{ margin: 0 }}>Réponse manuelle</h2>
             {d.status === "rejected" && (

@@ -3,22 +3,30 @@
 import time
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
+from common.pdf_context import MAX_PDF_DOCUMENTS, PdfContext, PdfDocument
 from common.schemas import CamelModel
 from common.service import get_db, require_internal_key
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from channel.adapters import FakeAdapter, GmailAdapter, Incoming
+from channel.adapters import FakeAdapter, GmailAdapter, Incoming, gmail_token_file, refresh_gmail_adapter
+from channel.attachments import extract_pdf_pages
 from channel.ingest import ingest
-from channel.models import Attachment, Message, Outbox
+from channel.models import Attachment, AttachmentText, Message, Outbox
 
 router = APIRouter(prefix="/internal", dependencies=[Depends(require_internal_key)])
+
+
+def current_adapters(request: Request) -> dict:
+    adapters = request.app.state.adapters
+    if request.app.state.refresh_configured_gmail:
+        refresh_gmail_adapter(adapters, request.app.state.settings)
+    return adapters
 
 
 class MessageOut(CamelModel):
@@ -75,6 +83,33 @@ def get_message(message_id: str, db: Session = Depends(get_db)):
 @router.get("/messages/{message_id}/attachments", response_model=list[AttachmentInfo])
 def message_attachments(message_id: str, db: Session = Depends(get_db)):
     return db.scalars(select(Attachment).where(Attachment.message_id == message_id).order_by(Attachment.filename)).all()
+
+
+@router.get("/messages/{message_id}/pdf-context", response_model=PdfContext)
+def message_pdf_context(message_id: str, db: Session = Depends(get_db)) -> PdfContext:
+    """Serve extracted pages to the drafting service for this message only."""
+    statuses = db.scalars(
+        select(Attachment.status).where(Attachment.message_id == message_id).distinct()
+    ).all()
+    states = db.execute(
+        select(Attachment, AttachmentText.pages)
+        .outerjoin(AttachmentText, AttachmentText.attachment_id == Attachment.id)
+        .where(
+            Attachment.message_id == message_id,
+            Attachment.status == "ready",
+            or_(AttachmentText.attachment_id.is_(None), func.json_array_length(AttachmentText.pages) > 0),
+        )
+        .order_by(AttachmentText.attachment_id.is_(None), Attachment.filename, Attachment.id)
+        .limit(MAX_PDF_DOCUMENTS)
+    ).all()
+    documents = []
+    for attachment, pages in states:
+        if pages is None and attachment.content is not None:
+            # Older ready rows were scanned before extracted pages were stored.
+            pages = extract_pdf_pages(attachment.content, timeout=8)
+        if pages:
+            documents.append(PdfDocument(filename=attachment.filename, pages=pages))
+    return PdfContext(documents=documents, pending="pending" in statuses, has_attachments=bool(statuses))
 
 
 @router.post("/attachment-counts")
@@ -153,7 +188,7 @@ def send(body: SendRequest, request: Request, db: Session = Depends(get_db)):
     db.add(row)
     row.attempts = (row.attempts or 0) + 1
 
-    adapter = request.app.state.adapters.get(msg.channel)
+    adapter = current_adapters(request).get(msg.channel)
     try:
         if adapter is None:
             raise RuntimeError(f"channel {msg.channel} not connected")
@@ -182,7 +217,7 @@ def send(body: SendRequest, request: Request, db: Session = Depends(get_db)):
 def channels(request: Request, db: Session = Depends(get_db)) -> list[dict]:
     """State of each channel for the 'Canaux et équipe' screen (GET /channels)."""
     s = request.app.state.settings
-    adapters = request.app.state.adapters
+    adapters = current_adapters(request)
     last = dict(
         db.execute(
             select(Message.channel, func.max(Message.received_at))
@@ -204,9 +239,10 @@ def channels(request: Request, db: Session = Depends(get_db)) -> list[dict]:
         return "connected"
 
     email_details = ["Autorisation OAuth Gmail requise."]
-    if isinstance(adapters.get("email"), GmailAdapter):
+    gmail = adapters.get("email")
+    if isinstance(gmail, GmailAdapter):
         email_details = ["Les messages importés restent non lus et reçoivent le libellé SocialInboxImported."]
-    elif Path(s.gmail_token_path).exists():
+    elif gmail_token_file(s).is_file():
         email_details = ["Impossible de charger le jeton Gmail. Relancez l’autorisation OAuth."]
     tg_details = [] if s.telegram_bot_token else ["Mode démo : TELEGRAM_BOT_TOKEN absent du .env"]
     return [
@@ -215,7 +251,7 @@ def channels(request: Request, db: Session = Depends(get_db)) -> list[dict]:
             "type": "email",
             "provider": "Gmail API",
             "status": status_of("email"),
-            "account": s.gmail_account or "Gmail",
+            "account": s.gmail_account or (gmail.account if isinstance(gmail, GmailAdapter) else "") or "Gmail",
             "lastMessageAt": iso("email"),
             "details": email_details,
         },
@@ -252,7 +288,7 @@ def channels(request: Request, db: Session = Depends(get_db)) -> list[dict]:
 @router.post("/channels/{channel_id}/test")
 def test_channel(channel_id: str, request: Request) -> dict:
     channel = {"ch_email": "email", "ch_telegram": "telegram"}.get(channel_id)
-    adapter = request.app.state.adapters.get(channel) if channel else None
+    adapter = current_adapters(request).get(channel) if channel else None
     if adapter is None or isinstance(adapter, FakeAdapter):
         return {"ok": False, "latencyMs": 0}
     start = time.perf_counter()
@@ -268,7 +304,7 @@ def fake_incoming(body: FakeIncoming, request: Request, db: Session = Depends(ge
     """Inject a message as if it came from a channel (demo + integration tests)."""
     if not request.app.state.settings.fake_channel_enabled:
         raise HTTPException(404, "not_found")
-    adapter = request.app.state.adapters.get(body.channel)
+    adapter = current_adapters(request).get(body.channel)
     raw = {"chat_id": body.handle} if isinstance(adapter, FakeAdapter) else {}
     item = Incoming(
         channel=body.channel,

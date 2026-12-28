@@ -70,14 +70,18 @@ services:
     <<: *service
     build: { context: ., dockerfile: backend/services/channel-service/Dockerfile }
     image: social-inbox-channel-service
-    volumes: ["./secrets:/srv/service/secrets:ro"]
+    volumes:
+      - ./secrets:/srv/service/secrets:ro
+      - gmail-auth:/srv/service/gmail-auth
 
   channel-poller:  # Telegram long polling + Gmail polling (same image)
     <<: *service
     build: { context: ., dockerfile: backend/services/channel-service/Dockerfile }
     image: social-inbox-channel-service
     command: ["python", "-m", "channel.poller"]
-    volumes: ["./secrets:/srv/service/secrets:ro"]
+    volumes:
+      - ./secrets:/srv/service/secrets:ro
+      - gmail-auth:/srv/service/gmail-auth:ro
     depends_on:
       channel-service: { condition: service_healthy }
     healthcheck: { disable: true }
@@ -135,14 +139,14 @@ services:
       --backend-store-uri sqlite:////mlflow/mlflow.db
       --artifacts-destination /mlflow/artifacts --serve-artifacts
       --allowed-hosts "*"
-    ports: ["5000:5000"]
+    ports: ["${APP_BIND_IP:-127.0.0.1}:5000:5000"]
     volumes: [mlflowdata:/mlflow]
 
   prometheus:
     profiles: [mlops]
     image: prom/prometheus:latest
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=15d"]
-    ports: ["9090:9090"]
+    ports: ["${APP_BIND_IP:-127.0.0.1}:9090:9090"]
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -150,7 +154,7 @@ services:
   grafana:
     profiles: [mlops]
     image: grafana/grafana:latest
-    ports: ["3001:3000"]  # 3000 is the Next.js frontend
+    ports: ["${APP_BIND_IP:-127.0.0.1}:3001:3000"]  # 3000 is the Next.js frontend
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
@@ -160,6 +164,7 @@ services:
     depends_on: [prometheus]
 
 volumes:
+  gmail-auth:
   pgdata:
   redisdata:
   mlflowdata:

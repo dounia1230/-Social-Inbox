@@ -1,6 +1,7 @@
 """Read a bounded sample of text from a scanned PDF in an isolated process."""
 
 import io
+import json
 import os
 import sys
 
@@ -20,8 +21,16 @@ def main() -> None:
     reader = PdfReader(io.BytesIO(sys.stdin.buffer.read()))
     if reader.is_encrypted:
         sys.exit(2)
-    text = "\n".join((page.extract_text() or "")[:MAX_CHARS] for page in reader.pages[:MAX_PAGES])
-    sys.stdout.buffer.write(text[:MAX_CHARS].encode("utf-8"))
+    pages = []
+    remaining = MAX_CHARS
+    for number, page in enumerate(reader.pages[:MAX_PAGES], start=1):
+        text = (page.extract_text() or "")[:remaining].strip()
+        if text:
+            pages.append({"number": number, "text": text})
+            remaining -= len(text)
+        if not remaining:
+            break
+    sys.stdout.buffer.write(json.dumps(pages, ensure_ascii=False).encode("utf-8"))
 
 
 if __name__ == "__main__":

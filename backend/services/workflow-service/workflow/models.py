@@ -8,6 +8,7 @@ import uuid
 from datetime import UTC, datetime
 
 from common.db import make_base
+from common.pdf_context import PDF_SOURCE_PREFIX
 from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -73,6 +74,10 @@ class Draft(Base):
     decided_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    @property
+    def uses_pdf(self) -> bool:
+        return any(source.startswith(PDF_SOURCE_PREFIX) for source in self.sources)
 
 
 class AuditLog(Base):

@@ -72,7 +72,7 @@ export interface MessageDetail {
   };
   draft: Draft | null;
   channelWindow: { open: boolean; hoursLeft: number | null };
-  permissions: { canApprove: boolean };
+  permissions: { canApprove: boolean; pdfDraftRestricted?: boolean };
 }
 
 export interface ConversationEntry {
@@ -140,6 +140,21 @@ export const ERRORS: Record<string, string> = {
   invalid_state: "Action impossible dans l'état actuel du message.",
   not_found: "Élément introuvable.",
   forbidden: "Action réservée aux administrateurs.",
+  gmail_not_configured: "Placez le fichier OAuth dans secrets/gmail_credentials.json avant de connecter Gmail.",
+  gmail_desktop_credentials_required: "Le fichier OAuth doit correspondre à un client Google de type Application de bureau.",
+  gmail_local_origin_required: "Ouvrez Social Inbox sur localhost ou 127.0.0.1 pour autoriser Gmail.",
+  gmail_oauth_expired: "La session d’autorisation a expiré. Cliquez de nouveau sur Connecter Gmail.",
+  gmail_oauth_denied: "Autorisation Google refusée ou annulée. Vérifiez les utilisateurs de test dans Google Cloud.",
+  gmail_refresh_required: "Google n’a pas fourni de jeton renouvelable. Relancez la connexion et acceptez l’autorisation.",
+  gmail_scope: "Google n’a pas accordé l’autorisation Gmail demandée.",
+  gmail_oauth_failed: "Google n’a pas confirmé la connexion Gmail. Relancez-la depuis Social Inbox.",
+  gmail_account_mismatch: "Sélectionnez la boîte Gmail déjà associée à Social Inbox.",
+  gmail_mailbox_unknown: "Impossible de vérifier l’identité du compte Gmail déjà associé à Social Inbox.",
+  forbidden_pdf_draft: "Les brouillons basés sur des PDF sont réservés aux administrateurs.",
+  pdf_scan_pending: "Le contrôle du PDF est en cours. Réessayez quand la pièce jointe est disponible.",
+  pdf_text_unavailable: "Aucun PDF contrôlé ne contient de texte exploitable.",
+  pdf_answer_not_grounded: "Les passages du PDF ne permettent pas de rédiger une réponse avec une source vérifiable.",
+  pdf_drafting_unavailable: "La rédaction basée sur les PDF est temporairement indisponible.",
   invalid_credentials: "Email ou mot de passe incorrect.",
   too_many_requests: "Trop de tentatives, réessayez dans une minute.",
   service_unavailable: "Un service ne répond pas, réessayez dans un instant.",
@@ -202,6 +217,9 @@ export const api = {
   me: () => get<User>("/auth/me"),
   authConfig: () => get<{ keycloak: { url: string; realm: string; clientId: string } | null; secureAdmin?: boolean }>("/auth/config"),
   counters: () => get<Counters>("/counters"),
+  startLocalGmail: (origin: string) => send<{ url: string }>("POST", "/integrations/gmail/start", { origin }),
+  completeLocalGmail: (result: { state: string; code?: string; error?: string }) =>
+    send<{ account: string }>("POST", "/integrations/gmail/complete", result),
 
   // Inbox + validation
   messages: (q: { filter?: string; category?: string; q?: string; page?: number; pageSize?: number } = {}) =>
@@ -212,8 +230,8 @@ export const api = {
     send<PdfAttachment>("PUT", `/attachments/${id}/candidate`, { status }),
   conversation: (id: string) => get<ConversationEntry[]>(`/messages/${id}/conversation`),
   editDraft: (draftId: string, text: string) => send<Draft>("PUT", `/drafts/${draftId}`, { text }),
-  regenerate: (messageId: string, instruction = "") =>
-    send<Draft>("POST", `/messages/${messageId}/draft/regenerate`, { instruction }),
+  regenerate: (messageId: string, instruction = "", usePdfs = false) =>
+    send<Draft>("POST", `/messages/${messageId}/draft/regenerate`, { instruction, usePdfs }),
   approve: (draftId: string) => send<{ status: Status; sentAt: string | null }>("POST", `/drafts/${draftId}/approve`),
   reject: (draftId: string, reason = "") => send<{ status: Status }>("POST", `/drafts/${draftId}/reject`, { reason }),
   reply: (messageId: string, text: string) =>

@@ -174,8 +174,8 @@ def escalate(message_id: str, request: Request, user: User = Depends(get_current
 
 
 @router.get("/messages/{message_id}/conversation", tags=["inbox"])
-def conversation(message_id: str, request: Request):
-    return call(request, "workflow", "GET", f"/internal/messages/{message_id}/conversation")
+def conversation(message_id: str, request: Request, user: User = Depends(get_current_user)):
+    return call(request, "workflow", "GET", f"/internal/messages/{message_id}/conversation", user)
 
 
 @router.get("/reclassify", tags=["categories"])
@@ -368,6 +368,16 @@ def channels(request: Request):
 @router.post("/channels/{channel_id}/test", tags=["channels"])
 def test_channel(channel_id: str, request: Request, user: User = Depends(admin)):
     return call(request, "channel", "POST", f"/internal/channels/{channel_id}/test")
+
+
+@router.post("/integrations/gmail/start", tags=["channels"])
+def start_gmail(request: Request, body: dict, user: User = Depends(admin)):
+    return call(request, "channel", "POST", "/internal/integrations/gmail/start", user, body=body)
+
+
+@router.post("/integrations/gmail/complete", tags=["channels"])
+def complete_gmail(request: Request, body: dict, user: User = Depends(admin)):
+    return call(request, "channel", "POST", "/internal/integrations/gmail/complete", user, body=body)
 
 
 def team_row(u: User) -> dict:

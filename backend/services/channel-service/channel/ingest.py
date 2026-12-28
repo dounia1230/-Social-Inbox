@@ -14,9 +14,16 @@ from channel.adapters import Incoming, IncomingPDF
 from channel.models import Attachment, Message, PendingDispatch
 
 
+def pdf_scan_pending(message_id):
+    return select(Attachment.id).where(Attachment.message_id == message_id, Attachment.status == "pending").exists()
+
+
 def dispatch_pending(db: Session, msg: Message, dispatch, publish) -> None:
     pending = db.get(PendingDispatch, msg.id, with_for_update=True)
     if pending is None:
+        return
+    if db.scalar(select(pdf_scan_pending(msg.id))):
+        db.commit()
         return
     dispatch(msg.id)
     db.delete(pending)
@@ -25,7 +32,9 @@ def dispatch_pending(db: Session, msg: Message, dispatch, publish) -> None:
 
 
 def retry_pending(db: Session, dispatch, publish) -> None:
-    messages = db.scalars(select(Message).join(PendingDispatch).order_by(Message.received_at).limit(50)).all()
+    messages = db.scalars(
+        select(Message).join(PendingDispatch).where(~pdf_scan_pending(Message.id)).order_by(Message.received_at).limit(50)
+    ).all()
     for msg in messages:
         dispatch_pending(db, msg, dispatch, publish)
 

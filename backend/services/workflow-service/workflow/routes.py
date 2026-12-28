@@ -9,6 +9,7 @@ shows (rule 1, server-side).
 import re
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from common.enums import CATEGORIES, SpamVerdict, Status
 from common.roles import RiskLevel, Role, can_validate
 from common.schemas import CamelModel
@@ -18,7 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from workflow.models import AuditLog, BlockEntry, Draft, HardRuleRow, Label, MessageState, SpamSettings
-from workflow.pipeline import audit, create_draft
+from workflow.pipeline import audit, create_draft, create_initial_draft
 
 router = APIRouter(prefix="/internal", dependencies=[Depends(require_internal_key)])
 
@@ -44,8 +45,8 @@ def admin_only(user: User = Depends(current_user)) -> User:
     return user
 
 
-def get_state(db: Session, message_id: str) -> MessageState:
-    state = db.get(MessageState, message_id)
+def get_state(db: Session, message_id: str, *, for_update: bool = False) -> MessageState:
+    state = db.get(MessageState, message_id, with_for_update=for_update)
     if state is None:
         raise HTTPException(404, "not_found")
     return state
@@ -53,6 +54,15 @@ def get_state(db: Session, message_id: str) -> MessageState:
 
 def latest_draft(db: Session, message_id: str) -> Draft | None:
     return db.scalar(select(Draft).where(Draft.message_id == message_id).order_by(Draft.version.desc()))
+
+
+def draft_is_restricted(draft: Draft | None, user: User) -> bool:
+    return draft is not None and draft.uses_pdf and user.role != Role.ADMIN
+
+
+def require_draft_access(draft: Draft | None, user: User) -> None:
+    if draft_is_restricted(draft, user):
+        raise HTTPException(403, "forbidden_pdf_draft")
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -111,6 +121,7 @@ def list_messages(
 def message_detail(message_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     s = get_state(db, message_id)
     d = latest_draft(db, message_id)
+    pdf_restricted = draft_is_restricted(d, user)
     order = re.search(r"#\d{3,}", s.text)
     window = {"open": True, "hoursLeft": None}
     if s.channel == "whatsapp":  # WhatsApp only allows free replies within 24 h
@@ -141,7 +152,7 @@ def message_detail(message_id: str, user: User = Depends(current_user), db: Sess
             "modelVersion": s.model_version,
         },
         "draft": None
-        if d is None or d.status == "superseded"
+        if d is None or d.status == "superseded" or pdf_restricted
         else {
             "id": d.id,
             "version": d.version,
@@ -151,7 +162,10 @@ def message_detail(message_id: str, user: User = Depends(current_user), db: Sess
             "status": d.status,
         },
         "channelWindow": window,
-        "permissions": {"canApprove": can_validate(user.role, s.risk_level)},
+        "permissions": {
+            "canApprove": not pdf_restricted and can_validate(user.role, s.risk_level),
+            **({"pdfDraftRestricted": True} if pdf_restricted else {}),
+        },
     }
 
 
@@ -161,6 +175,7 @@ class DraftEdit(CamelModel):
 
 class Instruction(CamelModel):
     instruction: str = ""
+    use_pdfs: bool = False
 
 
 class Reason(CamelModel):
@@ -175,11 +190,13 @@ class Assign(CamelModel):
     user_id: str
 
 
-def editable(db: Session, draft_id: str) -> tuple[Draft, MessageState]:
-    d = db.get(Draft, draft_id)
-    if d is None:
+def editable(db: Session, draft_id: str, user: User) -> tuple[Draft, MessageState]:
+    message_id = db.scalar(select(Draft.message_id).where(Draft.id == draft_id))
+    if message_id is None:
         raise HTTPException(404, "not_found")
-    s = get_state(db, d.message_id)
+    s = get_state(db, message_id, for_update=True)
+    d = db.get(Draft, draft_id)
+    require_draft_access(d, user)
     if d.status not in ("proposed", "edited", "failed") or s.status not in (Status.TO_VALIDATE, Status.FAILED):
         raise HTTPException(409, "invalid_state")
     return d, s
@@ -187,7 +204,7 @@ def editable(db: Session, draft_id: str) -> tuple[Draft, MessageState]:
 
 @router.put("/drafts/{draft_id}")
 def edit_draft(draft_id: str, body: DraftEdit, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    d, _ = editable(db, draft_id)
+    d, _ = editable(db, draft_id, user)
     d.text, d.status = body.text, "edited"
     audit(db, user.id, "draft_edited", d.message_id, draft=d.id)
     db.commit()
@@ -202,10 +219,34 @@ def regenerate(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    s = get_state(db, message_id)
+    s = get_state(db, message_id, for_update=True)
     if s.spam_verdict != SpamVerdict.CLEAN or s.status not in (Status.TO_VALIDATE, Status.FAILED):
         raise HTTPException(409, "invalid_state")
-    d = create_draft(db, request.app.state.clients, s, body.instruction, actor=user.id)
+    latest = latest_draft(db, message_id)
+    require_draft_access(latest, user)
+    clients = request.app.state.clients
+    require_pdfs = body.use_pdfs or (latest is not None and latest.uses_pdf)
+    if require_pdfs and user.role != Role.ADMIN:
+        raise HTTPException(403, "forbidden_pdf_draft")
+    try:
+        context = clients.pdf_context(message_id) if require_pdfs or s.channel == "email" else None
+        pdf_only = context is not None and (require_pdfs or context.has_attachments)
+        if pdf_only:
+            if user.role != Role.ADMIN:
+                raise HTTPException(403, "forbidden_pdf_draft")
+            if context.pending:
+                raise HTTPException(409, "pdf_scan_pending")
+            if not context.documents:
+                raise HTTPException(422, "pdf_text_unavailable")
+            d = create_draft(db, clients, s, body.instruction, actor=user.id, pdfs=context.documents)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 422:
+            raise HTTPException(422, "pdf_answer_not_grounded") from None
+        raise HTTPException(503, "pdf_drafting_unavailable") from None
+    except httpx.RequestError:
+        raise HTTPException(503, "pdf_drafting_unavailable") from None
+    if not pdf_only:
+        d = create_draft(db, clients, s, body.instruction, actor=user.id)
     db.commit()
     return {"id": d.id, "version": d.version, "text": d.text, "sources": d.sources, "commitments": d.commitments}
 
@@ -243,7 +284,7 @@ def approve_and_send(db: Session, request: Request, d: Draft, s: MessageState, u
 
 @router.post("/drafts/{draft_id}/approve")
 def approve(draft_id: str, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    d, s = editable(db, draft_id)
+    d, s = editable(db, draft_id, user)
     latest = latest_draft(db, s.message_id)
     if latest.id != d.id:  # an older version can't be approved
         raise HTTPException(409, "invalid_state")
@@ -252,7 +293,7 @@ def approve(draft_id: str, request: Request, user: User = Depends(current_user),
 
 @router.post("/drafts/{draft_id}/reject")
 def reject(draft_id: str, body: Reason, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    d, s = editable(db, draft_id)
+    d, s = editable(db, draft_id, user)
     d.status, d.reject_reason = "rejected", body.reason
     d.decided_by, d.decided_at = user.id, datetime.now(UTC)
     s.status = Status.REJECTED
@@ -271,9 +312,10 @@ def manual_reply(
     db: Session = Depends(get_db),
 ):
     """An agent writes the reply: same rights check, same send path."""
-    s = get_state(db, message_id)
+    s = get_state(db, message_id, for_update=True)
     if s.status not in (Status.TO_VALIDATE, Status.FAILED, Status.REJECTED):
         raise HTTPException(409, "invalid_state")
+    require_draft_access(latest_draft(db, message_id), user)
     for old in db.scalars(select(Draft).where(Draft.message_id == message_id)).all():
         if old.status in ("proposed", "edited", "failed"):
             old.status = "superseded"
@@ -341,7 +383,7 @@ def categories(db: Session = Depends(get_db)) -> list[dict]:
 
 
 @router.get("/messages/{message_id}/conversation")
-def conversation(message_id: str, db: Session = Depends(get_db)) -> list[dict]:
+def conversation(message_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[dict]:
     """Every message of the same conversation, with the replies that were sent."""
     s = get_state(db, message_id)
     rows = db.scalars(
@@ -366,7 +408,9 @@ def conversation(message_id: str, db: Session = Depends(get_db)) -> list[dict]:
                 {
                     "id": sent.id,
                     "direction": "out",
-                    "text": sent.text,
+                    "text": "Réponse basée sur un PDF, réservée aux administrateurs."
+                    if draft_is_restricted(sent, user)
+                    else sent.text,
                     "at": iso(r.sent_at or sent.decided_at),
                     "status": "sent",
                 }
@@ -564,7 +608,7 @@ def not_spam(message_id: str, request: Request, user: User = Depends(current_use
     db.add(Label(message_id=message_id, field="spam_label", old_value=s.spam_verdict, new_value="ham", by=user.id))
     audit(db, user.id, "not_spam", message_id, previous=s.spam_verdict)
     s.spam_verdict, s.spam_reason = SpamVerdict.CLEAN, ""
-    create_draft(db, request.app.state.clients, s, actor=user.id)
+    create_initial_draft(db, request.app.state.clients, s, actor=user.id)
     s.status = Status.TO_VALIDATE
     db.commit()
     request.app.state.publish("message.analyzed", {"id": message_id, "riskLevel": s.risk_level, "status": s.status})

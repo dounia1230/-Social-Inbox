@@ -97,7 +97,7 @@ class TelegramAdapter:
 
 # --------------------------------------------------------------------------- Gmail
 class GmailAdapter:
-    """Gmail API polling. Run `python -m channel.gmail_auth` once to create the token."""
+    """Gmail API polling for the locally authorized mailbox."""
 
     channel = "email"
     import_label = "SocialInboxImported"
@@ -110,6 +110,8 @@ class GmailAdapter:
         self.api = build("gmail", "v1", credentials=creds, cache_discovery=False)
         self.query = query
         self.import_label_id: str | None = None
+        self.account = creds.account if isinstance(creds.account, str) else ""
+        self.token_version: tuple[Path, int, int] | None = None
 
     def fetch(self, _cursor=None) -> tuple[list[Incoming], None]:
         query = f"{self.query} -label:{self.import_label}".strip()
@@ -238,12 +240,35 @@ def build_adapters(settings: Settings) -> dict[str, object]:
     adapters: dict[str, object] = {}
     if settings.telegram_bot_token:
         adapters["telegram"] = TelegramAdapter(settings.telegram_bot_token)
-    if Path(settings.gmail_token_path).exists():
-        try:
-            adapters["email"] = GmailAdapter(settings.gmail_token_path, settings.gmail_query)
-        except Exception:  # bad token: show "action_required" instead of crashing
-            pass
+    refresh_gmail_adapter(adapters, settings)
     if settings.fake_channel_enabled:
         adapters.setdefault("telegram", FakeAdapter("telegram"))
-        adapters.setdefault("email", FakeAdapter("email"))
     return adapters
+
+
+def gmail_token_file(settings: Settings) -> Path:
+    managed = Path(settings.gmail_managed_token_path)
+    return managed if managed.is_file() else Path(settings.gmail_token_path)
+
+
+def refresh_gmail_adapter(adapters: dict[str, object], settings: Settings) -> None:
+    """Pick up a new OAuth token in the API and poller without a restart."""
+    existing = adapters.get("email")
+    path = gmail_token_file(settings)
+    if path.is_file():
+        try:
+            stat = path.stat()
+            version = (path, stat.st_mtime_ns, stat.st_ino)
+            if isinstance(existing, GmailAdapter) and existing.token_version == version:
+                return
+            adapter = GmailAdapter(str(path), settings.gmail_query)
+            adapter.token_version = version
+            adapters["email"] = adapter
+            return
+        except (OSError, ValueError):
+            pass  # bad/missing token: show the channel as disconnected or demo
+    if settings.fake_channel_enabled:
+        if not isinstance(existing, FakeAdapter):
+            adapters["email"] = FakeAdapter("email")
+    else:
+        adapters.pop("email", None)

@@ -13,7 +13,9 @@ Runs inside a Celery task; idempotent, so a retried task does no harm.
 from collections.abc import Callable
 from datetime import datetime
 
+import httpx
 from common.enums import SpamVerdict, Status
+from common.pdf_context import PdfDocument
 from common.risk_rules import HardRule, final_risk
 from common.roles import RiskLevel, max_level
 from common.text import detect_language
@@ -63,14 +65,28 @@ def audit(db: Session, actor: str, action: str, message_id: str | None, **detail
 
 
 def create_draft(
-    db: Session, clients: ServiceClients, state: MessageState, instruction: str = "", actor: str = "system"
+    db: Session,
+    clients: ServiceClients,
+    state: MessageState,
+    instruction: str = "",
+    actor: str = "system",
+    *,
+    pdfs: list[PdfDocument] | None = None,
 ) -> Draft:
     """Ask the draft-service for a new version; older versions are superseded."""
     assert state.spam_verdict == SpamVerdict.CLEAN, "spam never gets a draft"
-    out = clients.generate_draft(state.text, state.contact_name, state.category, instruction, state.risk_level)
+    out = clients.generate_draft(
+        state.text,
+        state.contact_name,
+        state.category,
+        instruction,
+        state.risk_level,
+        pdfs=pdfs,
+        subject=state.subject,
+    )
     previous = db.scalars(select(Draft).where(Draft.message_id == state.message_id)).all()
     for d in previous:
-        if d.status in ("proposed", "edited"):
+        if d.status in ("proposed", "edited", "failed"):
             d.status = "superseded"
     draft = Draft(
         message_id=state.message_id,
@@ -92,6 +108,17 @@ def create_draft(
         instruction=instruction,
     )
     return draft
+
+
+def create_initial_draft(db: Session, clients: ServiceClients, state: MessageState, actor: str = "system") -> None:
+    context = clients.pdf_context(state.message_id) if state.channel == "email" else None
+    if context is None or not context.has_attachments:
+        create_draft(db, clients, state, actor=actor)
+    elif context.documents and not context.pending:
+        try:
+            create_draft(db, clients, state, actor=actor, pdfs=context.documents)
+        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            audit(db, actor, "pdf_draft_unavailable", state.message_id, error=type(exc).__name__)
 
 
 def process_message(
@@ -167,7 +194,7 @@ def process_message(
             prediction=prediction,
         )
     else:
-        create_draft(db, clients, state)
+        create_initial_draft(db, clients, state)
         state.status = Status.TO_VALIDATE
         audit(
             db,

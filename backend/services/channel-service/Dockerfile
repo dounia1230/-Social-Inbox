@@ -21,7 +21,7 @@ COPY backend/services/channel-service /srv/service
 ENV PYTHONPATH=/srv/libs/common:/srv/service
 WORKDIR /srv/service
 
-RUN useradd --create-home app && chown -R app /srv/service
+RUN useradd --create-home app && mkdir -p /srv/service/gmail-auth && chown -R app /srv/service
 USER app
 
 EXPOSE 8000

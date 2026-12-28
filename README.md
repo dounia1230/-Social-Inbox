@@ -105,16 +105,12 @@ ollama pull nomic-embed-text
 1. Dans Google Cloud, activer l'API Gmail, configurer l'écran de consentement OAuth et créer un client
    **Application de bureau**. Si l'application est en mode test, ajouter l'adresse Gmail à **Audience → Utilisateurs
    de test**. [Guide Gmail de Google](https://developers.google.com/workspace/gmail/api/quickstart/python)
-2. Enregistrer le JSON du client dans `secrets/gmail_credentials.json`, puis lancer les commandes ci-dessous
-   depuis la racine du projet. Le navigateur demande de choisir et d'autoriser le compte Gmail.
-
-   ```powershell
-   poetry run python backend/services/channel-service/channel/gmail_auth.py
-   docker compose restart channel-service channel-poller
-   ```
-
-3. Ouvrir **Canaux et équipe → Gmail API → Tester la connexion** avec un compte administrateur.
-   Le test récupère l'adresse du compte autorisé.
+2. Enregistrer le JSON du client dans `secrets/gmail_credentials.json`.
+3. Ouvrir Social Inbox sur `http://localhost:3000` avec un compte administrateur, puis utiliser
+   **Canaux et équipe → Gmail API → Connecter Gmail**. Sélectionner l'adresse Gmail ajoutée aux
+   utilisateurs de test et autoriser l'accès. Au retour dans Social Inbox, **Tester la connexion**
+   vérifie le compte. L'autorisation est stockée dans le volume Docker `gmail-auth`, et le poller
+   utilise le nouveau jeton sans redémarrage.
 4. Envoyer un message d'essai au compte Gmail et attendre son affichage dans la boîte de validation.
    Une approbation explicite déclenche l'envoi d'une réponse.
 
@@ -122,7 +118,9 @@ Par défaut, `GMAIL_QUERY` correspond aux messages non lus de la boîte de réce
 essai aux messages portant le libellé Gmail `social-inbox-test`, renseigner
 `GMAIL_QUERY=in:inbox label:social-inbox-test` dans `.env` **avant** de lancer
 `docker compose up -d channel-service channel-poller`. L'import préserve le statut de lecture et ajoute
-`SocialInboxImported` après stockage et mise en file. Le fichier `secrets/gmail_token.json` reste sur le poste.
+`SocialInboxImported` après stockage et mise en file. La commande locale
+`poetry run python backend/services/channel-service/channel/gmail_auth.py` reste utilisable. Son fichier
+`secrets/gmail_token.json` est lu en l'absence d'un jeton obtenu par le bouton.
 
 L'interface, l'API et PostgreSQL écoutent sur le loopback par défaut (`APP_BIND_IP=127.0.0.1`).
 Si le port 8000 est occupé, `APP_API_PORT` change le port publié de l'API sans changer l'adresse de l'interface.
@@ -167,6 +165,14 @@ consultable si l'analyse a réussi. Les fichiers protégés ou illisibles sont s
 Seul un administrateur peut consulter les PDF et accéder à **Candidats**. Le type de document est
 suggéré à partir du nom, de l'objet et du texte disponible. La confirmation ou l'ajout manuel se fait
 depuis **Candidats** ou depuis la pièce jointe dans l'email. Aucun score de recrutement n'est généré.
+
+Pour les nouveaux e-mails avec PDF, l'application attend l'analyse des pièces jointes avant de
+générer le premier brouillon. Ollama utilise les passages pertinents et cite le fichier et la page.
+Il lit jusqu'aux cinq premières pages de trois PDF avec du texte sélectionnable. L'administrateur
+peut utiliser **Rédiger à partir des PDF** pour régénérer un brouillon. Si la génération échoue,
+l'application conserve le brouillon en cours ou propose la rédaction manuelle. Le brouillon PDF
+reste réservé aux administrateurs et l'envoi exige toujours une approbation humaine. Cette fonction
+utilise l'API Python de la stack Docker.
 
 Pour récupérer les PDF d'un email déjà importé, retirer son libellé Gmail `SocialInboxImported`
 et s'assurer qu'il correspond à `GMAIL_QUERY`. Le même email ne crée pas de doublon.
